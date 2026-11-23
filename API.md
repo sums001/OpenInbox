@@ -18,6 +18,9 @@ Create a key in **Settings → API keys**. A key acts as you, limited to what yo
 | `send` | Send and schedule messages, cancel scheduled ones |
 | `modify` | Mark read or unread, star, archive, move to spam or trash, snooze, label |
 
+A fourth permission, `admin`, gives the [admin API](#admin-api). Keys made in Settings → API keys
+can't have it: only a phone connected by QR code can, when an admin gives it.
+
 You can also limit a key to some of your inboxes and give it an expiry date. Creating a key asks
 for your password, since a key keeps working after you sign out. The key is shown once;
 OpenInbox stores only a hash of it. Deleting the key, disabling its user or removing the user from
@@ -58,7 +61,7 @@ Errors use HTTP status codes and a JSON body:
 | --- | --- |
 | `400` | Invalid request (`validation`, `bad_from`, …) |
 | `401` | Missing, unknown, deleted or expired key |
-| `403` | The key lacks the permission, or you can read the mailbox but not send from it |
+| `403` | The key lacks the permission, or you can read the mailbox but not send from it. `web_only`: an admin route that only the web app can call |
 | `404` | Not found, or outside the key's mailboxes |
 | `409` | Not possible in this setup, e.g. `attachments_disabled`, `no_provider` |
 | `429` | Rate limited |
@@ -67,11 +70,12 @@ Errors use HTTP status codes and a JSON body:
 
 ### `GET /me`
 
-The key's user and limits. `kind` is `key` for a key made in Settings > API keys, or `device` for
-a phone connected by QR code (Settings > Devices).
+The key's user and limits. `role` is the user's role now: `owner`, `admin` or `member`. `kind` is
+`key` for a key made in Settings > API keys, or `device` for a phone connected by QR code
+(Settings > Devices).
 
 ```json
-{ "user": { "id": 1, "email": "ann@example.com", "name": "Ann" }, "key": { "id": 7, "kind": "key", "scopes": ["read", "send"], "mailboxIds": null } }
+{ "user": { "id": 1, "email": "ann@example.com", "name": "Ann", "role": "admin" }, "key": { "id": 7, "kind": "key", "scopes": ["read", "send"], "mailboxIds": null } }
 ```
 
 ### `GET /mailboxes` · `read`
@@ -214,6 +218,38 @@ changed: `{ "ok": true, "count": 1 }`.
 For a phone's own key (`kind` `device`): deletes it, so the phone leaves Settings > Devices. The
 mobile app calls it when you remove the account from the phone. Any other key gets `409`; delete
 those in Settings > API keys. Returns `{ "ok": true }`.
+
+## Admin API
+
+`/api/v1/admin/*` is the admin API of the web app (Admin in the menu), for the OpenInbox mobile
+app: the same endpoints, requests and responses as `/api/admin/*`, called with a key instead of
+the web app's cookie. For example `GET /admin/overview`, `GET /admin/users`,
+`PATCH /admin/users/{id}`, `POST /admin/mailboxes` or `PATCH /admin/settings`. They are made for
+OpenInbox's own apps and may change between versions.
+
+A request needs both:
+
+- **The `admin` permission.** An admin or owner gives it to a phone while allowing it to connect
+  (Settings → Devices → Connect a phone → Admin access), and can take it away there at any time;
+  the phone keeps its mail. Keys made by hand never have it.
+- **An admin account, right now.** The user's role is checked on every request: when an admin
+  is made a member, their phones lose the admin API at once (`403`), though they keep their mail.
+
+Changes to the server's credentials stay in the web app, where you sign in with your password.
+These answer `403` with the code `web_only`:
+
+| Endpoint | Why |
+| --- | --- |
+| `POST /admin/cloudflare/token` | Replaces the Cloudflare API token |
+| `POST /admin/storage/r2` | Sets the R2 access keys for attachments |
+| `POST /admin/reencrypt` | Re-encrypts every stored secret (key rotation) |
+| `POST /admin/providers` | Adds a sending provider with its API key or SMTP password. Cloudflare, which has no key, is allowed |
+| `PATCH /admin/providers/{id}` with `config` | Changes a provider's keys. Its name, limits, order and default may change |
+| `POST /admin/providers/{id}/webhook` | Registers the delivery webhook again, with a new signing secret |
+| `POST /admin/providers/{id}/webhook-secret` | Sets a webhook's signing secret |
+
+No admin endpoint shows the server's credentials: provider and R2 keys appear masked, as in the
+web app.
 
 ## Example: answer new mail from a script
 

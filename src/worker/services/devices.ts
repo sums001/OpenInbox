@@ -8,13 +8,16 @@
 //      the QR code is useless without that click.
 //   4. On allow, the phone's key is created: an Inbox API key of kind 'device', listed under
 //      Settings > Devices. The phone collects it once, with its secret; then the pairing is gone.
+//      An admin may also give the phone admin access (the 'admin' scope, /api/v1/admin).
 import type { Env } from '../env';
 import { all, first, run } from '../db/db';
 import { decrypt, encrypt, randomBytes, randomToken, safeEqual, sha256Hex } from '../lib/crypto';
 import { newId } from '../lib/ids';
 import { conflict, notFound } from '../lib/errors';
 import { MINUTE } from '../lib/time';
+import { parseJson } from '../lib/json';
 import { newApiKey } from '../auth/api-key';
+import type { ApiScope } from '../../shared/constants';
 
 const TTL = 5 * MINUTE;
 export const MAX_DEVICES = 20;
@@ -100,7 +103,8 @@ export async function claimPairing(env: Env, input: { code?: string; shortCode?:
   return { id: row.id, secret, expiresAt: now + TTL };
 }
 
-export async function decidePairing(env: Env, userId: number, id: number, allow: boolean): Promise<{ deviceId: number | null; name: string }> {
+// `admin`: the caller has checked that the user may give admin access.
+export async function decidePairing(env: Env, userId: number, id: number, allow: boolean, admin = false): Promise<{ deviceId: number | null; name: string }> {
   const db = env.DB;
   const now = Date.now();
   const row = await first<PairingRow>(db, 'SELECT * FROM device_pairings WHERE id = ? AND user_id = ?', id, userId);
@@ -115,12 +119,13 @@ export async function decidePairing(env: Env, userId: number, id: number, allow:
   if ((count?.n ?? 0) >= MAX_DEVICES) throw conflict(`You can connect at most ${MAX_DEVICES} phones. Remove one you no longer use.`);
   const { key, prefix, hash } = await newApiKey();
   const deviceId = newId();
+  const scopes: ApiScope[] = admin ? ['read', 'send', 'modify', 'admin'] : ['read', 'send', 'modify'];
   await db.batch([
     db
       .prepare(
         "INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, mailbox_ids, created_at, kind, platform) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'device', ?)",
       )
-      .bind(deviceId, userId, name, prefix, hash, JSON.stringify(['read', 'send', 'modify']), now, row.platform),
+      .bind(deviceId, userId, name, prefix, hash, JSON.stringify(scopes), now, row.platform),
     db.prepare("UPDATE device_pairings SET status = 'approved', token_enc = ?, expires_at = ? WHERE id = ?").bind(await encrypt(env, key), now + TTL, id),
   ]);
   return { deviceId, name };
@@ -145,10 +150,29 @@ export async function collectPairing(env: Env, id: number, secret: string) {
 }
 
 export async function listDevices(db: D1Database, userId: number) {
-  const rows = await all<{ id: number; name: string; platform: string | null; created_at: number; last_used_at: number | null; last_used_ip: string | null }>(
+  const rows = await all<{ id: number; name: string; platform: string | null; scopes: string; created_at: number; last_used_at: number | null; last_used_ip: string | null }>(
     db,
-    "SELECT id, name, platform, created_at, last_used_at, last_used_ip FROM api_keys WHERE user_id = ? AND kind = 'device' ORDER BY created_at DESC",
+    "SELECT id, name, platform, scopes, created_at, last_used_at, last_used_ip FROM api_keys WHERE user_id = ? AND kind = 'device' ORDER BY created_at DESC",
     userId,
   );
-  return rows.map((r) => ({ id: r.id, name: r.name, platform: r.platform, createdAt: r.created_at, lastUsedAt: r.last_used_at, lastUsedIp: r.last_used_ip }));
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    platform: r.platform,
+    admin: parseJson<ApiScope[]>(r.scopes, []).includes('admin'),
+    createdAt: r.created_at,
+    lastUsedAt: r.last_used_at,
+    lastUsedIp: r.last_used_ip,
+  }));
+}
+
+// Takes admin access away from a phone; it keeps reading and sending mail. Null when there is no
+// such phone.
+export async function removeDeviceAdmin(db: D1Database, userId: number, id: number): Promise<{ name: string; changed: boolean } | null> {
+  const row = await first<{ name: string; scopes: string }>(db, "SELECT name, scopes FROM api_keys WHERE id = ? AND user_id = ? AND kind = 'device'", id, userId);
+  if (!row) return null;
+  const scopes = parseJson<ApiScope[]>(row.scopes, []);
+  if (!scopes.includes('admin')) return { name: row.name, changed: false };
+  await run(db, 'UPDATE api_keys SET scopes = ? WHERE id = ?', JSON.stringify(scopes.filter((s) => s !== 'admin')), id);
+  return { name: row.name, changed: true };
 }

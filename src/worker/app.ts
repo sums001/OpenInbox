@@ -21,7 +21,7 @@ import { admin } from './routes/admin';
 import { webhooks } from './routes/webhooks';
 import { devices } from './routes/devices';
 import { api } from './routes/api';
-import { apiKeyAuth } from './auth/api-key';
+import { apiKeyAuth, requireKeyAdmin } from './auth/api-key';
 import { bimi } from './routes/bimi';
 
 export const app = new Hono<AppBindings>().basePath('/api');
@@ -59,11 +59,12 @@ app.use('*', async (c, next) => {
 
 // The Inbox API authenticates with a key in the Authorization header, never with cookies, so
 // apps running in a browser, on any site, may call it (like GitHub's API): the browser adds no
-// credential to these requests. /health lets such an app check an address is OpenInbox.
+// credential to these requests. /health lets such an app check an address is OpenInbox. The admin
+// API for phones (/v1/admin) also changes and deletes things.
 const API_CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type, Idempotency-Key',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
   'Access-Control-Expose-Headers': 'Retry-After',
   'Access-Control-Max-Age': '86400',
 };
@@ -120,6 +121,9 @@ app.route('/devices', devices);
 app.route('/bimi', bimi);
 
 app.use('/v1/*', apiKeyAuth);
+// A phone with admin access: the web app's admin API, without the routes marked webOnly.
+app.use('/v1/admin/*', requireKeyAdmin);
+app.route('/v1/admin', admin);
 app.route('/v1', api);
 
 // A forced password change still allows changing the password (and reading the session).

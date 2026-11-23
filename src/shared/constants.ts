@@ -111,7 +111,9 @@ export type Role = (typeof ROLES)[number];
 
 // Inbox API key scopes: read mail, send mail, change threads (read state, folders, labels).
 export const API_SCOPES = ['read', 'send', 'modify'] as const;
-export type ApiScope = (typeof API_SCOPES)[number];
+// 'admin' (the admin API at /api/v1/admin) is not in the list above: only an admin can give it,
+// and only to a phone, when allowing it to connect. A key made by hand never has it.
+export type ApiScope = (typeof API_SCOPES)[number] | 'admin';
 export const API_KEY_PREFIX = 'oik_';
 
 // Cloudflare API token permissions OpenInbox needs. `id` is the permission group ID (from the

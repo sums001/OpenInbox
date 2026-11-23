@@ -11,7 +11,7 @@ import { forbidden, HttpError, notFound } from '../lib/errors';
 import { MINUTE } from '../lib/time';
 import { accessibleMailboxes, type MailboxAccess } from './access';
 import { API_PER_USER, countUse } from './rate-limit';
-import { clientIp } from './middleware';
+import { clientIp, currentUser } from './middleware';
 
 export async function newApiKey(): Promise<{ key: string; prefix: string; hash: string }> {
   const key = API_KEY_PREFIX + randomToken(24);
@@ -86,6 +86,29 @@ export function requireScope(scope: ApiScope): MiddlewareHandler<AppBindings> {
     return next();
   };
 }
+
+// The admin API for a phone with admin access (/api/v1/admin). The key needs the admin scope, and
+// its user must be an admin right now: the role is read with the key on every request, so a
+// demoted admin's phone loses it at once.
+export const requireKeyAdmin: MiddlewareHandler<AppBindings> = async (c, next) => {
+  if (!currentKey(c).scopes.includes('admin')) {
+    throw forbidden('This key has no admin access. An admin can give it to a phone while allowing it to connect, in OpenInbox: Settings > Devices.');
+  }
+  const { role } = currentUser(c);
+  if (role !== 'admin' && role !== 'owner') throw forbidden('Only admins can do this, and this key belongs to an account that is no longer an admin.');
+  return next();
+};
+
+// Admin routes that set, replace or reveal the server's credentials answer only the signed-in web
+// app, never a key: a lost phone with admin access must not give them away.
+export function assertWebApp(c: Context<AppBindings>): void {
+  if (c.get('apiKey')) throw new HttpError(403, 'web_only', "Do this in OpenInbox on the web: it changes the server's credentials.");
+}
+
+export const webOnly: MiddlewareHandler<AppBindings> = async (c, next) => {
+  assertWebApp(c);
+  return next();
+};
 
 // The user's mailboxes, narrowed to the ones the key is limited to.
 export async function keyMailboxes(c: Context<AppBindings>): Promise<MailboxAccess[]> {

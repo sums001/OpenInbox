@@ -207,7 +207,8 @@ export const pairClaimSchema = z
   })
   .refine((x) => !!x.code !== !!x.shortCode, 'Send either the code from the QR code or the short code.');
 export const pairCollectSchema = z.object({ secret: z.string().trim().min(20).max(100) });
-export const pairDecisionSchema = z.object({ allow: z.boolean() });
+export const pairDecisionSchema = z.object({ allow: z.boolean(), admin: z.boolean().default(false) });
+export const deviceUpdateSchema = z.object({ admin: z.boolean() });
 
 export const apiKeySchema = z.object({
   // A key outlives sessions, so creating one asks for the password again.

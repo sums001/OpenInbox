@@ -32,7 +32,7 @@ const MIME_TYPE = /^[\w.+-]+\/[\w.+-]+$/;
 api.get('/me', (c) => {
   const user = currentUser(c);
   const key = currentKey(c);
-  return c.json({ user: { id: user.id, email: user.email, name: user.name }, key: { id: key.id, kind: key.kind, scopes: key.scopes, mailboxIds: key.mailboxIds } });
+  return c.json({ user: { id: user.id, email: user.email, name: user.name, role: user.role }, key: { id: key.id, kind: key.kind, scopes: key.scopes, mailboxIds: key.mailboxIds } });
 });
 
 // A phone connected by QR code disconnects itself (Remove from phone in the app): its key is
