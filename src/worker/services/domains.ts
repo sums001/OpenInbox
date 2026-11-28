@@ -271,6 +271,10 @@ export interface DomainHealth {
 }
 
 // Live check of everything mail for this domain depends on.
+// The checks that decide whether mail arrives. The others (SPF, DKIM, DMARC, sending providers) are
+// about sending: a failure shows as a problem, but the domain still receives.
+export const RECEIVING_CHECKS = new Set(['mx', 'routing', 'catchall']);
+
 export async function checkDomainHealth(env: Env, settings: AppSettings, domainId: number): Promise<DomainHealth> {
   const cf = await requireCf(env, settings);
   const d = await getDomain(env.DB, domainId);
@@ -374,7 +378,8 @@ export async function checkDomainHealth(env: Env, settings: AppSettings, domainI
     conflicts = [];
   }
   const health: DomainHealth = { items, conflicts, checkedAt: Date.now() };
-  const status = items.some((i) => i.status === 'error') ? 'error' : routingOk ? 'active' : d.status;
+  // 'error' means not receiving: a provider refusing the domain doesn't stop its mail arriving.
+  const status = items.some((i) => i.status === 'error' && RECEIVING_CHECKS.has(i.key)) ? 'error' : routingOk ? 'active' : d.status;
   await run(env.DB, 'UPDATE domains SET health = ?, health_checked_at = ?, status = ? WHERE id = ?', JSON.stringify(health), health.checkedAt, status, d.id);
   return health;
 }

@@ -1,8 +1,8 @@
-import { NavLink, Navigate, Outlet, Route, Routes } from 'react-router';
+import { Link, NavLink, Navigate, Outlet, Route, Routes } from 'react-router';
 import { Activity, Globe, Inbox, LayoutGrid, Plug, Settings, UsersRound, Waypoints } from 'lucide-react';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { useOverview } from './data';
+import { problemList, problemsAt, problemTotal, useOverview } from './data';
 import { OverviewPage } from './OverviewPage';
 import { UserDetailPage, UsersPage } from './UsersPage';
 import { InboxDetailPage, InboxesPage } from './InboxesPage';
@@ -25,9 +25,10 @@ const items = [
 
 function AdminLayout() {
   const { data: session } = useSession();
-  // Problem counts for the Mail flow badge and the status card.
+  // What needs attention: a badge on the page that shows each problem, and a list in the status card.
   const { data: o } = useOverview();
-  const problems = o ? o.problems.unparsed + o.problems.failed + o.problems.domainErrors + o.problems.providerErrors : 0;
+  const list = o ? problemList(o.problems) : [];
+  const problems = problemTotal(list);
   return (
     <div className="flex h-full min-h-0 flex-col md:flex-row">
       <aside className="flex shrink-0 flex-col border-b border-border md:w-[232px] md:border-r md:border-b-0">
@@ -47,7 +48,9 @@ function AdminLayout() {
             >
               <Icon className="h-[15px] w-[15px]" />
               <span className="flex-1">{label}</span>
-              {to === '/admin/mailflow' && problems > 0 && <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-danger-soft px-[5px] text-[11px] font-semibold text-danger">{problems}</span>}
+              {problemsAt(list, to) > 0 && (
+                <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-danger-soft px-[5px] text-[11px] font-semibold text-danger">{problemsAt(list, to)}</span>
+              )}
             </NavLink>
           ))}
         </nav>
@@ -58,6 +61,11 @@ function AdminLayout() {
               {problems ? `${problems} ${problems === 1 ? 'problem needs' : 'problems need'} attention` : 'All systems normal'}
             </span>
           )}
+          {list.map((x) => (
+            <Link key={x.key} to={x.to} className="pl-[13px] leading-snug text-muted underline-offset-2 hover:text-fg hover:underline">
+              {x.label}
+            </Link>
+          ))}
           <span className="truncate">
             OpenInbox {session?.version} · {location.host}
           </span>
