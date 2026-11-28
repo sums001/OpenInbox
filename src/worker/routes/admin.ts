@@ -1,5 +1,7 @@
 // Admin API: dashboard data, users, mailboxes, domains, providers, Cloudflare token, storage,
-// settings, logs and maintenance. Mounted behind requireAdmin.
+// settings, logs and maintenance. Mounted twice (app.ts): at /api/admin behind requireAdmin for the
+// web app, and at /api/v1/admin behind requireKeyAdmin for a phone with admin access. Routes that
+// set, replace or reveal the server's credentials are marked webOnly: the phone gets 403.
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { body, intParam } from '../lib/validate';
@@ -26,6 +28,7 @@ import {
 import { all, first, run } from '../db/db';
 import { loadSettings, saveSettings, type AppSettings } from '../db/settings';
 import { clientIp, currentUser } from '../auth/middleware';
+import { assertWebApp, webOnly } from '../auth/api-key';
 import { badRequest, conflict, errorMessage, HttpError, notFound } from '../lib/errors';
 import { decrypt, encrypt, encryptJson } from '../lib/crypto';
 import { newId } from '../lib/ids';
@@ -354,6 +357,8 @@ admin.get('/providers', async (c) => c.json(await listProviders(c.env)));
 admin.post('/providers', async (c) => {
   const settings = await settingsOf(c);
   const input = await body(c, providerSchema);
+  // Cloudflare sends with the Worker's own binding: no key to hand over.
+  if (input.type !== 'cloudflare') assertWebApp(c);
   const r = await connectProvider(c.env, settings, input);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'provider.connected', target: input.type, ip: clientIp(c) });
   // Set up sending for every domain right away; failures show per domain and can be retried.
@@ -372,18 +377,22 @@ admin.post('/providers', async (c) => {
 });
 
 admin.patch('/providers/:id', async (c) => {
-  await updateProvider(c.env, intParam(c, 'id'), await body(c, providerPatchSchema));
+  const input = await body(c, providerPatchSchema);
+  // Its name, limits and order may change anywhere; its keys only on the web.
+  if (input.config && Object.keys(input.config).length) assertWebApp(c);
+  await updateProvider(c.env, intParam(c, 'id'), input);
   return c.json({ ok: true });
 });
 
 admin.post('/providers/:id/test', async (c) => c.json(await testProvider(c.env, intParam(c, 'id'))));
 
-admin.post('/providers/:id/webhook', async (c) => {
+// Replaces the webhook's signing secret.
+admin.post('/providers/:id/webhook', webOnly, async (c) => {
   const ok = await registerWebhook(c.env, await settingsOf(c), intParam(c, 'id'));
   return c.json({ ok });
 });
 
-admin.post('/providers/:id/webhook-secret', async (c) => {
+admin.post('/providers/:id/webhook-secret', webOnly, async (c) => {
   const { secret } = (await c.req.json()) as { secret?: string };
   if (!secret || secret.length < 10) throw badRequest('Paste the signing secret from the provider dashboard.');
   await run(c.env.DB, "UPDATE providers SET webhook_secret = ?, webhook_id = COALESCE(webhook_id, 'manual') WHERE id = ?", await encrypt(c.env, secret.trim()), intParam(c, 'id'));
@@ -423,7 +432,7 @@ admin.get('/cloudflare', async (c) => {
   });
 });
 
-admin.post('/cloudflare/token', async (c) => {
+admin.post('/cloudflare/token', webOnly, async (c) => {
   const { token } = await body(c, setupTokenSchema);
   if (c.env.CF_API_TOKEN) throw conflict('The token is set as the CF_API_TOKEN secret. Change it in the Worker settings instead.');
   const cf = new Cloudflare(token, c.env.CF_API_BASE || DEFAULT_CF_API);
@@ -496,7 +505,7 @@ admin.post('/storage/bucket', async (c) => {
   return c.json({ bucket: name });
 });
 
-admin.post('/storage/r2', async (c) => {
+admin.post('/storage/r2', webOnly, async (c) => {
   const settings = await settingsOf(c);
   if (!settings.cfAccountId) throw conflict('OpenInbox does not know your Cloudflare account yet.');
   const input = await body(c, r2Schema);
@@ -561,7 +570,7 @@ admin.patch('/settings', async (c) => {
 });
 
 // Re-encrypts every stored secret with the current ENCRYPTION_KEY (key rotation step 2 of 3).
-admin.post('/reencrypt', async (c) => {
+admin.post('/reencrypt', webOnly, async (c) => {
   const db = c.env.DB;
   const env = c.env;
   let count = 0;
