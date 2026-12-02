@@ -239,6 +239,16 @@ export const apiSendSchema = z
   })
   .refine((m) => !!(m.text?.trim() || m.html?.trim()), { message: 'Give the message a text or html body.', path: ['text'] });
 
-export const apiThreadActionSchema = threadActionSchema.extend({
-  action: z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'spam', 'notspam', 'trash', 'snooze', 'unsnooze', 'label', 'unlabel']),
-}).omit({ userId: true });
+// 'delete' is for good, and only for conversations already in Trash or Spam.
+const apiThreadAction = z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'spam', 'notspam', 'trash', 'delete', 'snooze', 'unsnooze', 'label', 'unlabel']);
+export const apiThreadActionSchema = threadActionSchema.extend({ action: apiThreadAction }).omit({ userId: true });
+
+// An action on every conversation in a view, one batch per request: "select all", "empty Trash".
+export const apiViewActionSchema = z.object({
+  mailbox: z.union([z.literal('all'), id]).default('all'),
+  view: z.enum(['inbox', 'sent', 'drafts', 'starred', 'snoozed', 'archive', 'allmail', 'spam', 'trash']),
+  cursor: z.string().max(64).nullable().optional(),
+  action: apiThreadAction,
+  labelId: id.optional(),
+  until: z.number().int().optional(),
+});

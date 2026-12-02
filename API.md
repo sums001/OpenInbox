@@ -209,6 +209,22 @@ Searches like the web app: `?q=invoice from:ann has:attachment before:2026-01-01
 `labelId`). Threads outside the key's mailboxes are skipped; the response says how many were
 changed: `{ "ok": true, "count": 1 }`.
 
+A conversation is deleted for good with `"action": "delete"`, which works only on conversations
+already in Trash or Spam; others are skipped (move them to Trash first).
+
+### `POST /threads/actions/view` · `modify`
+
+The same action on every conversation in a view, for "select all" and "empty Trash":
+
+```json
+{ "view": "trash", "mailbox": "all", "action": "delete" }
+```
+
+`view` and `mailbox` are as in `GET /threads`; `action`, `labelId` and `until` as above. `delete`
+is allowed only for the `trash` and `spam` views. Each request handles one batch and answers
+`{ "ok": true, "count": 90, "nextCursor": "..." }`: send it again with `"cursor"` set to
+`nextCursor` until that is `null`.
+
 ### `POST /device/disconnect`
 
 For a phone's own key (`kind` `device`): deletes it, so the phone leaves Settings > Devices. The

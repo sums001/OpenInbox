@@ -193,4 +193,32 @@ describe('Inbox API', () => {
     expect(r.status).toBe(409);
     expect(r.body.error.code).toBe('attachments_disabled');
   });
+  it('deletes for good only from Trash and Spam, and acts on a whole view', async () => {
+    const { key } = await newKey(['read', 'modify']);
+    for (let i = 0; i < 5; i++) await deliver(email({ subject: `Mail ${i}` }), { from: 'ann@sender.test', to: 'admin@example.com' });
+    const list = async (view: string) => (await call(key, 'GET', `/api/v1/threads?view=${view}`)).body.threads as { id: number }[];
+    const inbox = await list('inbox');
+    expect(inbox).toHaveLength(5);
+
+    // Still in the inbox: nothing is deleted.
+    expect((await call(key, 'POST', '/api/v1/threads/actions', { threadIds: [inbox[0].id], action: 'delete' })).body).toEqual({ ok: true, count: 0 });
+    expect(await list('inbox')).toHaveLength(5);
+    expect((await call(key, 'POST', '/api/v1/threads/actions/view', { view: 'inbox', action: 'delete' })).status).toBe(400);
+
+    // In Trash: gone for good.
+    await call(key, 'POST', '/api/v1/threads/actions', { threadIds: [inbox[0].id], action: 'trash' });
+    expect((await call(key, 'POST', '/api/v1/threads/actions', { threadIds: [inbox[0].id], action: 'delete' })).body).toEqual({ ok: true, count: 1 });
+    expect((await call(key, 'GET', `/api/v1/threads/${inbox[0].id}`)).status).toBe(404);
+
+    // Select all: every conversation in the view, then empty Trash.
+    const moved = await call(key, 'POST', '/api/v1/threads/actions/view', { view: 'inbox', action: 'trash' });
+    expect(moved.body).toEqual({ ok: true, count: 4, nextCursor: null });
+    expect(await list('inbox')).toHaveLength(0);
+    expect(await list('trash')).toHaveLength(4);
+    expect((await call(key, 'POST', '/api/v1/threads/actions/view', { view: 'trash', action: 'delete' })).body).toMatchObject({ count: 4, nextCursor: null });
+    expect(await list('trash')).toHaveLength(0);
+
+    const reader = await newKey(['read']);
+    expect((await call(reader.key, 'POST', '/api/v1/threads/actions/view', { view: 'inbox', action: 'read' })).status).toBe(403);
+  });
 });
