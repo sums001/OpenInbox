@@ -6,7 +6,8 @@ import { Buffer } from 'node:buffer';
 import type { AppBindings, SessionUser } from '../types';
 import type { Env } from '../env';
 import { body, intParam } from '../lib/validate';
-import { apiSendSchema, apiThreadActionSchema } from '../../shared/schemas';
+import { apiSendSchema, apiThreadActionSchema, devicePushSchema } from '../../shared/schemas';
+import { setPushToken } from '../services/device-push';
 import { FOLDERS, type Folder } from '../../shared/constants';
 import { all, first, placeholders, run } from '../db/db';
 import { loadSettings } from '../db/settings';
@@ -33,6 +34,17 @@ api.get('/me', (c) => {
   const user = currentUser(c);
   const key = currentKey(c);
   return c.json({ user: { id: user.id, email: user.email, name: user.name }, key: { id: key.id, kind: key.kind, scopes: key.scopes, mailboxIds: key.mailboxIds } });
+});
+
+// New-mail alerts for a phone connected by QR code: it registers its push token, or null to stop
+// them (services/device-push.ts). The alerts carry no sender, subject or text.
+api.post('/device/push', async (c) => {
+  const user = currentUser(c);
+  const key = currentKey(c);
+  if (key.kind !== 'device') throw conflict('Only a phone connected in Settings > Devices gets new-mail alerts.');
+  const { token } = await body(c, devicePushSchema);
+  await setPushToken(c.env.DB, key.id, user.id, token);
+  return c.json({ ok: true, enabled: !!token });
 });
 
 // A phone connected by QR code disconnects itself (Remove from phone in the app): its key is

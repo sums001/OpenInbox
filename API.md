@@ -209,6 +209,20 @@ Searches like the web app: `?q=invoice from:ann has:attachment before:2026-01-01
 `labelId`). Threads outside the key's mailboxes are skipped; the response says how many were
 changed: `{ "ok": true, "count": 1 }`.
 
+### `POST /device/push`
+
+For a phone's own key (`kind` `device`): registers the phone for new-mail alerts, or stops them.
+
+```json
+{ "token": "ExponentPushToken[...]" }
+```
+
+`token` is an Expo push token, or `null` to stop. When mail arrives in an inbox the key's user is
+a member of, OpenInbox sends the phone an alert through Expo's push service. The alert says "New
+mail" and the address it came to, and carries `data` for opening it (`threadId`, `mailboxId`,
+`userId`, `server`): never the sender, subject or text. Spam, imported mail and mail a filter moved
+out of the inbox send none. Any other key gets `409`.
+
 ### `POST /device/disconnect`
 
 For a phone's own key (`kind` `device`): deletes it, so the phone leaves Settings > Devices. The

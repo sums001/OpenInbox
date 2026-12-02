@@ -17,6 +17,7 @@ import { normalizeSubject, parseIdList, parseMessageId } from '../mail/threading
 import { authSpamReason, parseAuthResults } from '../mail/auth-results';
 import { newId } from '../lib/ids';
 import { log, logError } from '../lib/log';
+import { pushNewMail } from './device-push';
 import { DAY } from '../lib/time';
 import { parseJson } from '../lib/json';
 import { fitBody } from './bodies';
@@ -422,6 +423,11 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
   });
 
   if (!spamReason && o.message) await sideEffects(c, o, mailboxId, threadId, p, actions);
+  // New mail in an inbox: an alert on its members' phones. Not for spam, imports, or mail a filter
+  // moved out of the inbox.
+  if (!spamReason && o.message && folder === 'inbox' && o.ctx) {
+    o.ctx.waitUntil(pushNewMail(env, settings, mailboxId, threadId).catch((e) => logError('inbound.device_push_failed', e)));
+  }
   return { status: spamReason ? 'spam' : 'delivered', messageId, threadId };
 }
 

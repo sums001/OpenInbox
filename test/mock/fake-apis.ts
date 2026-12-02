@@ -54,6 +54,9 @@ export interface FakeState {
   publicTxt: Record<string, string[]>;
   logos: Record<string, string>;
   requests: { method: string; url: string; body?: unknown }[];
+  // Expo's push service: the alerts it was sent, and tokens it reports as no longer registered.
+  expoPushes: { to: string; title?: string; body?: string; data?: Record<string, unknown> }[];
+  expoUnregistered: string[];
   seq: number;
 }
 
@@ -90,6 +93,8 @@ export function createFakeState(): FakeState {
     publicTxt: {},
     logos: {},
     requests: [],
+    expoPushes: [],
+    expoUnregistered: [],
     seq: 1,
   };
 }
@@ -136,12 +141,12 @@ export async function handleFake(state: FakeState, req: Request): Promise<Respon
     state.requests.push({ method: req.method, url: `logos${path}` });
     return path in state.logos ? new Response(state.logos[path], { headers: { 'Content-Type': 'image/svg+xml' } }) : new Response('Not found', { status: 404 });
   }
-  const hostMap: Record<string, string> = { 'cf.test': 'cf', 'resend.test': 'resend', 'brevo.test': 'brevo', 'mailjet.test': 'mailjet', 'github.test': 'github' };
+  const hostMap: Record<string, string> = { 'cf.test': 'cf', 'resend.test': 'resend', 'brevo.test': 'brevo', 'mailjet.test': 'mailjet', 'github.test': 'github', 'expo.test': 'expo' };
   if (hostMap[url.hostname]) {
     service = hostMap[url.hostname];
     path = path.replace(/^\/client\/v4/, '').replace(/^\/v3(?=\/)/, service === 'brevo' ? '' : '/v3');
   } else {
-    const m = /^\/(cf|resend|brevo|mailjet|github)(\/.*)?$/.exec(path);
+    const m = /^\/(cf|resend|brevo|mailjet|github|expo)(\/.*)?$/.exec(path);
     if (!m) return null;
     service = m[1];
     path = m[2] ?? '/';
@@ -152,6 +157,15 @@ export async function handleFake(state: FakeState, req: Request): Promise<Respon
   if (service === 'resend') return resend(state, req, path, body);
   if (service === 'brevo') return brevo(state, req, path, body);
   if (service === 'mailjet') return mailjet(state, req, path, body);
+  if (service === 'expo' && path === '/--/api/v2/push/send') {
+    const sent = (Array.isArray(body) ? body : [body]) as FakeState['expoPushes'];
+    state.expoPushes.push(...sent);
+    return json({
+      data: sent.map((m) =>
+        state.expoUnregistered.includes(m.to) ? { status: 'error', message: 'The recipient device is not registered.', details: { error: 'DeviceNotRegistered' } } : { status: 'ok', id: `ticket-${m.to}` },
+      ),
+    });
+  }
   if (service === 'github') return state.release && /\/releases\/latest$/.test(path) ? json(state.release) : json({ message: 'Not Found' }, 404);
   return null;
 }

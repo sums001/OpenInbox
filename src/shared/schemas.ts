@@ -207,6 +207,14 @@ export const pairClaimSchema = z
   })
   .refine((x) => !!x.code !== !!x.shortCode, 'Send either the code from the QR code or the short code.');
 export const pairCollectSchema = z.object({ secret: z.string().trim().min(20).max(100) });
+// An Expo push token for new-mail alerts on a connected phone; null turns them off.
+export const devicePushSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .regex(/^Expo(nent)?PushToken\[[A-Za-z0-9_-]{10,200}\]$/, 'That is not an Expo push token.')
+    .nullable(),
+});
 export const pairDecisionSchema = z.object({ allow: z.boolean() });
 
 export const apiKeySchema = z.object({
