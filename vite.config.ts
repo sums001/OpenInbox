@@ -14,6 +14,7 @@ const e2eVars = {
   CF_API_TOKEN: 'dev-token',
   CF_API_BASE: 'http://127.0.0.1:8790/cf',
   RESEND_API_BASE: 'http://127.0.0.1:8790/resend',
+  EXPO_PUSH_BASE: 'http://127.0.0.1:8790/expo',
   BREVO_API_BASE: 'http://127.0.0.1:8790/brevo',
   MAILJET_API_BASE: 'http://127.0.0.1:8790/mailjet',
   GITHUB_API_BASE: 'http://127.0.0.1:8790/github',

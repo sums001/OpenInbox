@@ -17,6 +17,7 @@ import { normalizeSubject, parseIdList, parseMessageId } from '../mail/threading
 import { authSpamReason, parseAuthResults } from '../mail/auth-results';
 import { newId } from '../lib/ids';
 import { log, logError } from '../lib/log';
+import { pushNewMail } from './device-push';
 import { DAY } from '../lib/time';
 import { parseJson } from '../lib/json';
 import { fitBody } from './bodies';
@@ -24,6 +25,7 @@ import { applyFilters, loadFilters, type FilterActions } from './filters';
 import { counterStmt, dailyStatStmt, inboundLogStmt, logInbound } from './stats';
 import { bumpState, type AutoReply } from './mailboxes';
 import { maybeAutoReply } from './autoreply';
+import { nextSeqStmts } from '../db/sequence';
 import { noteSenderStmt, senderDomain } from './sender-logos';
 
 export interface Recipient {
@@ -355,6 +357,7 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
     db
       .prepare('INSERT INTO message_bodies (message_id, subject, from_text, to_text, text, html, headers) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(messageId, body.subject, body.fromText, body.toText, body.text, body.html, body.headers),
+    ...nextSeqStmts(db, messageId),
   );
   for (const a of attachments) {
     stmts.push(
@@ -420,6 +423,11 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
   });
 
   if (!spamReason && o.message) await sideEffects(c, o, mailboxId, threadId, p, actions);
+  // New mail in an inbox: an alert on its members' phones. Not for spam, imports, or mail a filter
+  // moved out of the inbox.
+  if (!spamReason && o.message && folder === 'inbox' && o.ctx) {
+    o.ctx.waitUntil(pushNewMail(env, settings, mailboxId, threadId).catch((e) => logError('inbound.device_push_failed', e)));
+  }
   return { status: spamReason ? 'spam' : 'delivered', messageId, threadId };
 }
 

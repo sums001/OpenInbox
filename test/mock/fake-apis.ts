@@ -37,7 +37,15 @@ export interface FakeState {
   customDomains: { id: string; hostname: string; service: string; zone_id: string }[];
   r2Enabled: boolean;
   buckets: string[];
-  resend: { domains: { id: string; name: string; status: string; records: Record<string, unknown>[] }[]; emails: Record<string, unknown>[]; failNext: number; webhooks: string[] };
+  resend: {
+    domains: { id: string; name: string; status: string; records: Record<string, unknown>[] }[];
+    emails: Record<string, unknown>[];
+    failNext: number;
+    // GET /emails/:id fails with a 500 this many times.
+    failGet: number;
+    webhooks: string[];
+    webhookEvents: Record<string, string[]>;
+  };
   brevo: { domains: Record<string, { id: number; authenticated: boolean }>; emails: Record<string, unknown>[]; credits: number };
   mailjet: { dns: Record<string, { id: number }>; emails: Record<string, unknown>[] };
   cfSending: { entitled: boolean; failNext: number; emails: Record<string, unknown>[] };
@@ -46,6 +54,9 @@ export interface FakeState {
   publicTxt: Record<string, string[]>;
   logos: Record<string, string>;
   requests: { method: string; url: string; body?: unknown }[];
+  // Expo's push service: the alerts it was sent, and tokens it reports as no longer registered.
+  expoPushes: { to: string; title?: string; body?: string; data?: Record<string, unknown> }[];
+  expoUnregistered: string[];
   seq: number;
 }
 
@@ -74,7 +85,7 @@ export function createFakeState(): FakeState {
     customDomains: [],
     r2Enabled: false,
     buckets: [],
-    resend: { domains: [], emails: [], failNext: 0, webhooks: [] },
+    resend: { domains: [], emails: [], failNext: 0, failGet: 0, webhooks: [], webhookEvents: {} },
     brevo: { domains: {}, emails: [], credits: 300 },
     mailjet: { dns: {}, emails: [] },
     cfSending: { entitled: true, failNext: 0, emails: [] },
@@ -82,6 +93,8 @@ export function createFakeState(): FakeState {
     publicTxt: {},
     logos: {},
     requests: [],
+    expoPushes: [],
+    expoUnregistered: [],
     seq: 1,
   };
 }
@@ -128,12 +141,12 @@ export async function handleFake(state: FakeState, req: Request): Promise<Respon
     state.requests.push({ method: req.method, url: `logos${path}` });
     return path in state.logos ? new Response(state.logos[path], { headers: { 'Content-Type': 'image/svg+xml' } }) : new Response('Not found', { status: 404 });
   }
-  const hostMap: Record<string, string> = { 'cf.test': 'cf', 'resend.test': 'resend', 'brevo.test': 'brevo', 'mailjet.test': 'mailjet', 'github.test': 'github' };
+  const hostMap: Record<string, string> = { 'cf.test': 'cf', 'resend.test': 'resend', 'brevo.test': 'brevo', 'mailjet.test': 'mailjet', 'github.test': 'github', 'expo.test': 'expo' };
   if (hostMap[url.hostname]) {
     service = hostMap[url.hostname];
     path = path.replace(/^\/client\/v4/, '').replace(/^\/v3(?=\/)/, service === 'brevo' ? '' : '/v3');
   } else {
-    const m = /^\/(cf|resend|brevo|mailjet|github)(\/.*)?$/.exec(path);
+    const m = /^\/(cf|resend|brevo|mailjet|github|expo)(\/.*)?$/.exec(path);
     if (!m) return null;
     service = m[1];
     path = m[2] ?? '/';
@@ -144,6 +157,15 @@ export async function handleFake(state: FakeState, req: Request): Promise<Respon
   if (service === 'resend') return resend(state, req, path, body);
   if (service === 'brevo') return brevo(state, req, path, body);
   if (service === 'mailjet') return mailjet(state, req, path, body);
+  if (service === 'expo' && path === '/--/api/v2/push/send') {
+    const sent = (Array.isArray(body) ? body : [body]) as FakeState['expoPushes'];
+    state.expoPushes.push(...sent);
+    return json({
+      data: sent.map((m) =>
+        state.expoUnregistered.includes(m.to) ? { status: 'error', message: 'The recipient device is not registered.', details: { error: 'DeviceNotRegistered' } } : { status: 'ok', id: `ticket-${m.to}` },
+      ),
+    });
+  }
   if (service === 'github') return state.release && /\/releases\/latest$/.test(path) ? json(state.release) : json({ message: 'Not Found' }, 404);
   return null;
 }
@@ -318,7 +340,12 @@ function graphql(body: { query: string }): Response {
 }
 
 function resend(state: FakeState, req: Request, path: string, body: any): Response {
-  if (!/^Bearer re_/.test(req.headers.get('authorization') ?? '')) return json({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }, 401);
+  const auth = req.headers.get('authorization') ?? '';
+  if (!/^Bearer re_/.test(auth)) return json({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }, 401);
+  // A sending-only key: anything but sending is refused.
+  if (auth.startsWith('Bearer re_send_only') && !(path === '/emails' && req.method === 'POST')) {
+    return json({ statusCode: 401, name: 'restricted_api_key', message: 'This API key is restricted to only send emails' }, 401);
+  }
   let r: RegExpExecArray | null;
   if (path === '/domains' && req.method === 'GET') return json({ data: state.resend.domains.map(({ records: _r, ...d }) => d) });
   if (path === '/domains' && req.method === 'POST') {
@@ -361,7 +388,17 @@ function resend(state: FakeState, req: Request, path: string, body: any): Respon
   if (path === '/webhooks' && req.method === 'POST') {
     const id = `wh_${state.seq++}`;
     state.resend.webhooks.push(id);
+    state.resend.webhookEvents[id] = body.events;
     return json({ object: 'webhook', id, signing_secret: 'whsec_dGVzdC1zZWNyZXQtZm9yLXdlYmhvb2tz' });
+  }
+  if ((r = /^\/emails\/([^/]+)$/.exec(path)) && req.method === 'GET') {
+    if (state.resend.failGet > 0) {
+      state.resend.failGet--;
+      return json({ statusCode: 500, name: 'internal_server_error', message: 'Temporary failure' }, 500);
+    }
+    const e = state.resend.emails.find((x) => x.id === r![1]);
+    if (!e) return json({ statusCode: 404, name: 'not_found', message: 'Email not found' }, 404);
+    return json({ object: 'email', cc: [], bcc: [], reply_to: [], text: null, html: null, last_event: 'sent', ...e });
   }
   const hook = path.match(/^\/webhooks\/([^/]+)$/);
   if (hook && req.method === 'DELETE') {
