@@ -523,6 +523,9 @@ export async function deleteBlobs(env: Env, settings: AppSettings, raws: { raw_k
   if (r2.length) await (await storeFor(env, settings, 'r2'))?.delete(r2).catch(() => undefined);
 }
 
+// D1's limit on bound parameters ("?") in one query.
+const MAX_BOUND_PARAMS = 100;
+
 export async function searchThreads(db: D1Database, mailboxIds: number[], query: string, limit = 50): Promise<ThreadSummary[]> {
   if (!mailboxIds.length) return [];
   const p = parseSearch(query);
@@ -596,12 +599,24 @@ export async function searchThreads(db: D1Database, mailboxIds: number[], query:
     ...msgParams,
   );
   if (!hits.length) return [];
-  const rows = await all<ThreadRow>(
-    db,
-    `SELECT ${COLUMNS.split(', ').map((c) => `t.${c}`).join(', ')} FROM threads t WHERE t.id IN (${placeholders(hits.length)}) ${filters.map((f) => `AND ${f}`).join(' ')}`,
-    ...hits.map((h) => h.thread_id),
-    ...params,
-  );
+  // D1 allows at most 100 bound parameters per query, and there can be up to 200 hits: load them
+  // in chunks that leave room for the filter parameters.
+  const ids = hits.map((h) => h.thread_id);
+  const chunk = Math.max(1, MAX_BOUND_PARAMS - params.length);
+  const chunks: number[][] = [];
+  for (let i = 0; i < ids.length; i += chunk) chunks.push(ids.slice(i, i + chunk));
+  const rows = (
+    await Promise.all(
+      chunks.map((c) =>
+        all<ThreadRow>(
+          db,
+          `SELECT ${COLUMNS.split(', ').map((col) => `t.${col}`).join(', ')} FROM threads t WHERE t.id IN (${placeholders(c.length)}) ${filters.map((f) => `AND ${f}`).join(' ')}`,
+          ...c,
+          ...params,
+        ),
+      ),
+    )
+  ).flat();
   const order = new Map(hits.map((h, i) => [h.thread_id, i]));
   rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
   return withLabels(db, rows.slice(0, limit));
