@@ -82,6 +82,8 @@ describe('sender logo', () => {
     const dup = await admin.request('POST', `/api/admin/domains/${domainId}/dmarc/enforce`, {});
     expect(dup.status).toBe(400);
     expect((await dup.json<{ error: { code: string } }>()).error.code).toBe('dmarc_duplicate');
+    const health = await admin.post(`/api/admin/domains/${domainId}/check`, {});
+    expect(health.items.find((item: { key: string }) => item.key === 'dmarc')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/2 DMARC records/) });
   });
 
   it('loads a logo from an address, checked like a file', async () => {

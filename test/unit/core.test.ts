@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { mergeSpf, spfLookupCount, unquoteTxt } from '../../src/worker/cloudflare/spf';
 import { planRecords, quoteTxt, type CfDnsRecord } from '../../src/worker/cloudflare/dns';
-import { bimiRecord, checkBimiSvg, checkCertificate, dmarcEnforced, enforcedDmarc } from '../../src/worker/mail/bimi';
-import { orgDomain, recordTag, senderDomain } from '../../src/worker/services/sender-logos';
+import { bimiRecord, checkBimiSvg, checkCertificate, dmarcEnforced, enforcedDmarc, parseDmarc } from '../../src/worker/mail/bimi';
+import { discoverDmarc, recordTag, senderDomain } from '../../src/worker/services/sender-logos';
 import { base32Decode, base32Encode, totpCode, verifyTotp } from '../../src/worker/lib/totp';
 import { loginNetwork } from '../../src/worker/auth/rate-limit';
 import { decrypt, encrypt } from '../../src/worker/lib/crypto';
@@ -103,6 +103,14 @@ describe('sender logos (BIMI)', () => {
     expect(dmarcEnforced('v=DMARC1; p=quarantine; pct=50')).toBe(false);
     expect(dmarcEnforced('v=DMARC1; p=reject; sp=none')).toBe(false);
     expect(dmarcEnforced(null)).toBe(false);
+    expect(dmarcEnforced('v=DMARC1; rua=mailto:d@example.com')).toBe(false);
+    expect(dmarcEnforced('v=DMARC1; p=quarantine; t=y')).toBe(false);
+    expect(dmarcEnforced('v=DMARC1; p=reject; t=y')).toBe(true);
+    expect(dmarcEnforced('v=DMARC1; p=reject; sp=quarantine; t=y')).toBe(false);
+    expect(dmarcEnforced('v=DMARC1; p=reject; t=n')).toBe(true);
+    expect(dmarcEnforced('v=dmarc1; p=reject')).toBe(false);
+    expect(dmarcEnforced('p=reject; v=DMARC1')).toBe(false);
+    expect(parseDmarc('v = DMARC1 ; P=Reject;')?.get('p')).toBe('Reject');
 
     // The one-click fix keeps reports and alignment, and always ends up enforced.
     const enforce = {
@@ -110,6 +118,7 @@ describe('sender logos (BIMI)', () => {
       'v=DMARC1; p=reject; pct=50; sp=none; adkim=s': 'v=DMARC1; p=reject; adkim=s',
       'v=DMARC1; p=quarantine; sp=quarantine; pct=20': 'v=DMARC1; p=quarantine; sp=quarantine',
       'v=DMARC1;; P = None ; stray ;fo=1': 'v=DMARC1; p=quarantine; fo=1',
+      'v=DMARC1; p=quarantine; t=y; np=reject; rf=afrf; ri=86400; rua=mailto:d@example.com': 'v=DMARC1; p=quarantine; np=reject; rua=mailto:d@example.com',
     };
     for (const [before, after] of Object.entries(enforce)) {
       expect(enforcedDmarc(before)).toBe(after);
@@ -127,11 +136,41 @@ describe('sender logos (BIMI)', () => {
 });
 
 describe("senders' logos", () => {
-  it('finds the organizational domain and record tags', () => {
-    expect(orgDomain('news.mail.shop.example')).toBe('shop.example');
-    expect(orgDomain('example.com')).toBe('example.com');
-    expect(orgDomain('mail.example.co.uk')).toBe('example.co.uk');
-    expect(orgDomain('a.b.example.de')).toBe('example.de');
+  it('finds the DMARC policy and organizational domain with the RFC 9989 tree walk', async () => {
+    const walk = (zone: Record<string, string[]>) => {
+      const queried: string[] = [];
+      const lookup = async (name: string) => {
+        queried.push(name);
+        return zone[name] ?? [];
+      };
+      return { queried, lookup };
+    };
+
+    // RFC 9989 section 4.10.2 examples.
+    const plain = walk({ '_dmarc.mail.example.com': ['v=DMARC1; p=none'], '_dmarc.example.com': ['v=DMARC1; p=reject'] });
+    expect(await discoverDmarc('a.mail.example.com', plain.lookup)).toEqual({ organizational: 'example.com', record: 'v=DMARC1; p=reject' });
+    expect(plain.queried).toEqual(['_dmarc.a.mail.example.com', '_dmarc.mail.example.com', '_dmarc.example.com', '_dmarc.com']);
+    const ownOrganization = walk({ '_dmarc.mail.example.com': ['v=DMARC1; p=quarantine; psd=n'], '_dmarc.example.com': ['v=DMARC1; p=reject'] });
+    expect(await discoverDmarc('a.mail.example.com', ownOrganization.lookup)).toEqual({ organizational: 'mail.example.com', record: 'v=DMARC1; p=quarantine; psd=n' });
+    expect(ownOrganization.queried).toHaveLength(2);
+    const publicSuffix = walk({ '_dmarc.com': ['v=DMARC1; p=reject; psd=y'] });
+    expect(await discoverDmarc('a.mail.example.com', publicSuffix.lookup)).toEqual({ organizational: 'example.com', record: 'v=DMARC1; p=reject; psd=y' });
+
+    // A record at the domain itself wins, and the walk never needs a public suffix list.
+    const own = walk({ '_dmarc.shop.example.co.uk': ['v=DMARC1; p=none'], '_dmarc.example.co.uk': ['v=DMARC1; p=reject'] });
+    expect(await discoverDmarc('shop.example.co.uk', own.lookup)).toEqual({ organizational: 'example.co.uk', record: 'v=DMARC1; p=none' });
+
+    // Duplicates and non-DMARC records are discarded; no record at all gives null.
+    const duplicate = walk({ '_dmarc.example.com': ['v=DMARC1; p=reject', 'v=DMARC1; p=none'], '_dmarc.com': ['spf junk'] });
+    expect(await discoverDmarc('example.com', duplicate.lookup)).toEqual({ organizational: 'example.com', record: null });
+
+    // Never more than eight queries, however deep the domain.
+    const deep = walk({});
+    await discoverDmarc('a.b.c.d.e.f.g.h.i.j.example.com', deep.lookup);
+    expect(deep.queried).toEqual(['_dmarc.a.b.c.d.e.f.g.h.i.j.example.com', '_dmarc.f.g.h.i.j.example.com', '_dmarc.g.h.i.j.example.com', '_dmarc.h.i.j.example.com', '_dmarc.i.j.example.com', '_dmarc.j.example.com', '_dmarc.example.com', '_dmarc.com']);
+  });
+
+  it('reads record tags', () => {
     expect(senderDomain('Ann.Lee@Mail.Example.COM')).toBe('mail.example.com');
     expect(recordTag('v=BIMI1;l=https://a.test/l.svg;a=https://a.test/c.pem', 'l')).toBe('https://a.test/l.svg');
     expect(recordTag('v=BIMI1; l=; a=;', 'l')).toBe('');
