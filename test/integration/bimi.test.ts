@@ -82,8 +82,13 @@ describe('sender logo', () => {
     const dup = await admin.request('POST', `/api/admin/domains/${domainId}/dmarc/enforce`, {});
     expect(dup.status).toBe(400);
     expect((await dup.json<{ error: { code: string } }>()).error.code).toBe('dmarc_duplicate');
-    const health = await admin.post(`/api/admin/domains/${domainId}/check`, {});
-    expect(health.items.find((item: { key: string }) => item.key === 'dmarc')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/2 DMARC records/) });
+    // Domain health is ok only with exactly one record (RFC 9989 discards them all when there are more).
+    const dmarcHealth = async () => (await admin.post(`/api/admin/domains/${domainId}/check`, {})).items.find((item: { key: string }) => item.key === 'dmarc');
+    expect(await dmarcHealth()).toMatchObject({ status: 'warn', detail: expect.stringMatching(/2 DMARC records/) });
+    fake.state.dns.zone_example = fake.state.dns.zone_example.filter((r) => r.id !== 'dup');
+    expect(await dmarcHealth()).toMatchObject({ status: 'ok', detail: 'v=DMARC1; p=quarantine' });
+    fake.state.dns.zone_example = fake.state.dns.zone_example.filter((r) => r.name !== '_dmarc.example.com');
+    expect(await dmarcHealth()).toMatchObject({ status: 'warn', detail: expect.stringMatching(/No DMARC record/) });
   });
 
   it('loads a logo from an address, checked like a file', async () => {

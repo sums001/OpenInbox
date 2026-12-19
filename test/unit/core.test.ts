@@ -108,6 +108,9 @@ describe('sender logos (BIMI)', () => {
     expect(dmarcEnforced('v=DMARC1; p=reject; t=y')).toBe(true);
     expect(dmarcEnforced('v=DMARC1; p=reject; sp=quarantine; t=y')).toBe(false);
     expect(dmarcEnforced('v=DMARC1; p=reject; t=n')).toBe(true);
+    // np= covers only subdomains that don't exist in DNS, never a domain that sends mail and a logo.
+    expect(dmarcEnforced('v=DMARC1; p=reject; np=none')).toBe(true);
+    expect(dmarcEnforced('v=DMARC1; p=none; np=reject')).toBe(false);
     expect(dmarcEnforced('v=dmarc1; p=reject')).toBe(false);
     expect(dmarcEnforced('p=reject; v=DMARC1')).toBe(false);
     expect(parseDmarc('v = DMARC1 ; P=Reject;')?.get('p')).toBe('Reject');
@@ -119,6 +122,7 @@ describe('sender logos (BIMI)', () => {
       'v=DMARC1; p=quarantine; sp=quarantine; pct=20': 'v=DMARC1; p=quarantine; sp=quarantine',
       'v=DMARC1;; P = None ; stray ;fo=1': 'v=DMARC1; p=quarantine; fo=1',
       'v=DMARC1; p=quarantine; t=y; np=reject; rf=afrf; ri=86400; rua=mailto:d@example.com': 'v=DMARC1; p=quarantine; np=reject; rua=mailto:d@example.com',
+      'v=DMARC1; p=reject; np=none; T=Y': 'v=DMARC1; p=reject; np=none',
     };
     for (const [before, after] of Object.entries(enforce)) {
       expect(enforcedDmarc(before)).toBe(after);
@@ -155,6 +159,10 @@ describe("senders' logos", () => {
     expect(ownOrganization.queried).toHaveLength(2);
     const publicSuffix = walk({ '_dmarc.com': ['v=DMARC1; p=reject; psd=y'] });
     expect(await discoverDmarc('a.mail.example.com', publicSuffix.lookup)).toEqual({ organizational: 'example.com', record: 'v=DMARC1; p=reject; psd=y' });
+    // The first psd=y record on the way up ends the walk: its immediate child is the organizational domain.
+    const nested = walk({ '_dmarc.example.com': ['v=DMARC1; p=quarantine; psd=y'], '_dmarc.com': ['v=DMARC1; p=reject; psd=y'] });
+    expect(await discoverDmarc('a.mail.example.com', nested.lookup)).toEqual({ organizational: 'mail.example.com', record: 'v=DMARC1; p=quarantine; psd=y' });
+    expect(nested.queried).toEqual(['_dmarc.a.mail.example.com', '_dmarc.mail.example.com', '_dmarc.example.com']);
 
     // A record at the domain itself wins, and the walk never needs a public suffix list.
     const own = walk({ '_dmarc.shop.example.co.uk': ['v=DMARC1; p=none'], '_dmarc.example.co.uk': ['v=DMARC1; p=reject'] });
