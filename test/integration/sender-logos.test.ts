@@ -79,6 +79,17 @@ describe("senders' logos", () => {
     expect(await admin.status('GET', acme.fromLogo)).toBe(404);
   });
 
+  it('keeps the cached logo when a DMARC lookup fails instead of applying a parent policy', async () => {
+    await admin.patch('/api/admin/settings', { senderLogos: 'on' });
+    await deliver(email({ from: 'Shop <news@mail.shop.test>', subject: 'From Shop', auth: pass('mail.shop.test') }), { from: 'news@mail.shop.test', to: 'admin@example.com' });
+    // mail.shop.test's own p=none would apply, but its lookup fails: shop.test's p=quarantine must not be used.
+    fake.state.publicTxt['_dmarc.mail.shop.test'] = ['v=DMARC1; p=none'];
+    fake.state.publicTxtFailing.push('_dmarc.mail.shop.test');
+    expect(await refreshSenderLogos(env)).toBe(1);
+    expect((await threadBySubject('From Shop')).messages[0].fromLogo).toBeNull();
+    expect(fake.state.requests.some((r) => r.url.includes('default._bimi'))).toBe(false);
+  });
+
   it('is off by default, and turning it on picks up recent senders', async () => {
     expect((await admin.get('/api/admin/settings')).senderLogos).toBe('off');
     await deliver(email({ from: 'Maya <maya@acme.test>', subject: 'Before', auth: pass('acme.test') }), { from: 'maya@acme.test', to: 'admin@example.com' });
