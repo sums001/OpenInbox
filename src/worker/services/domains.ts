@@ -19,6 +19,7 @@ import {
 import { applyActions, listRecords, planRecords, type CfDnsRecord } from '../cloudflare/dns';
 import { isSpf, spfIncludes, spfLookupCount, unquoteTxt } from '../cloudflare/spf';
 import { attachCustomDomain } from '../cloudflare/workers';
+import { parseDmarc } from '../mail/bimi';
 import { badRequest, conflict, HttpError, notFound } from '../lib/errors';
 import { parseJson } from '../lib/json';
 import { newId } from '../lib/ids';
@@ -336,13 +337,20 @@ export async function checkDomainHealth(env: Env, settings: AppSettings, domainI
     detail: dkim ? 'cf2024-1._domainkey is published.' : 'Cloudflare DKIM key not found; Email Routing adds it when enabled.',
   });
 
-  const dmarc = at(`_dmarc.${d.name}`).filter((r) => r.type === 'TXT' && /^v=DMARC1/i.test(unquoteTxt(r.content)));
+  // Receivers discard a record that doesn't start with v=DMARC1 exactly, then all of the rest when
+  // more than one remains (RFC 9989 section 4.10).
+  const lookalikes = at(`_dmarc.${d.name}`)
+    .filter((r) => r.type === 'TXT' && /^v\s*=\s*DMARC1/i.test(unquoteTxt(r.content)))
+    .map((r) => unquoteTxt(r.content));
+  const dmarc = lookalikes.filter((record) => parseDmarc(record));
   items.push(
     dmarc.length > 1
       ? { key: 'dmarc', label: 'DMARC', status: 'warn', detail: `${dmarc.length} DMARC records, so receivers ignore them all. Keep one in Cloudflare DNS.` }
       : dmarc[0]
-        ? { key: 'dmarc', label: 'DMARC', status: 'ok', detail: unquoteTxt(dmarc[0].content) }
-        : { key: 'dmarc', label: 'DMARC', status: 'warn', detail: 'No DMARC record. Repair adds v=DMARC1; p=none.' },
+        ? { key: 'dmarc', label: 'DMARC', status: 'ok', detail: dmarc[0] }
+        : lookalikes[0]
+          ? { key: 'dmarc', label: 'DMARC', status: 'warn', detail: `Receivers ignore "${lookalikes[0]}": a DMARC record must start with v=DMARC1 exactly. Fix it in Cloudflare DNS.` }
+          : { key: 'dmarc', label: 'DMARC', status: 'warn', detail: 'No DMARC record. Repair adds v=DMARC1; p=none.' },
   );
 
   const providers = await all<{ name: string; type: string; status: string; last_error: string | null }>(
