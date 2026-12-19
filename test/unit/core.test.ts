@@ -163,6 +163,10 @@ describe("senders' logos", () => {
     const nested = walk({ '_dmarc.example.com': ['v=DMARC1; p=quarantine; psd=y'], '_dmarc.com': ['v=DMARC1; p=reject; psd=y'] });
     expect(await discoverDmarc('a.mail.example.com', nested.lookup)).toEqual({ organizational: 'mail.example.com', record: 'v=DMARC1; p=quarantine; psd=y' });
     expect(nested.queried).toEqual(['_dmarc.a.mail.example.com', '_dmarc.mail.example.com', '_dmarc.example.com']);
+    // psd=y at the domain itself also ends the walk, and the domain is its own organizational domain.
+    const suffixItself = walk({ '_dmarc.gov.example': ['v=DMARC1; p=reject; psd=y'], '_dmarc.example': ['v=DMARC1; p=none'] });
+    expect(await discoverDmarc('gov.example', suffixItself.lookup)).toEqual({ organizational: 'gov.example', record: 'v=DMARC1; p=reject; psd=y' });
+    expect(suffixItself.queried).toEqual(['_dmarc.gov.example']);
 
     // A record at the domain itself wins, and the walk never needs a public suffix list.
     const own = walk({ '_dmarc.shop.example.co.uk': ['v=DMARC1; p=none'], '_dmarc.example.co.uk': ['v=DMARC1; p=reject'] });

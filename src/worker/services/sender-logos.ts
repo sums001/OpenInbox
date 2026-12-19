@@ -74,14 +74,19 @@ export async function discoverDmarc(domain: string, lookup: (name: string) => Pr
     // Several records at one name are all discarded.
     if (records.length !== 1) continue;
     found.push({ name, record: records[0] });
+    // psd=n or psd=y ends the walk, even at the domain itself (section 4.10, step 2).
     const psd = parseDmarc(records[0])?.get('psd')?.toLowerCase();
     if (psd === 'n') {
       organizational = name;
       break;
     }
-    if (psd === 'y' && index > 0) {
-      organizational = labels.slice(-(name.split('.').length + 1)).join('.');
-      publicSuffixRecord = records[0];
+    if (psd === 'y') {
+      // Below a public suffix, the organizational domain is one label below it; psd=y at the
+      // domain itself doesn't count, so the domain is its own (section 4.10.2).
+      if (index > 0) {
+        organizational = labels.slice(-(name.split('.').length + 1)).join('.');
+        publicSuffixRecord = records[0];
+      }
       break;
     }
   }
