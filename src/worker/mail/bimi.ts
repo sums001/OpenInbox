@@ -61,15 +61,14 @@ const POLICIES = new Set(['none', 'quarantine', 'reject']);
 const ONE_LEVEL_LOWER: Record<string, string> = { reject: 'quarantine', quarantine: 'none', none: 'none' };
 
 // BIMI logos are shown only for mail under an enforced DMARC policy: p=quarantine or p=reject, with
-// subdomains not exempted by sp=none. A missing p= means none, and test mode (t=y) applies each
-// policy one level lower (RFC 9989 section 4.7). Receivers still on RFC 7489 sample by pct=.
+// subdomains not exempted by sp=none. A missing p= means none, and so does an invalid p=, sp= or np=
+// (RFC 9989 section 4.10.1). Test mode (t=y) applies each policy one level lower (section 4.7).
+// Receivers still on RFC 7489 sample by pct=.
 export function dmarcEnforced(record: string | null): boolean {
   const tags = record ? parseDmarc(record) : null;
   if (!tags) return false;
-  const policyOf = (name: string) => {
-    const value = tags.get(name)?.toLowerCase();
-    return value && POLICIES.has(value) ? value : undefined;
-  };
+  if (['p', 'sp', 'np'].some((name) => tags.has(name) && !POLICIES.has(tags.get(name)!.toLowerCase()))) return false;
+  const policyOf = (name: string) => tags.get(name)?.toLowerCase();
   const testing = tags.get('t')?.toLowerCase() === 'y';
   const effective = (policy: string) => (testing ? ONE_LEVEL_LOWER[policy] : policy);
   const domainPolicy = policyOf('p') ?? 'none';

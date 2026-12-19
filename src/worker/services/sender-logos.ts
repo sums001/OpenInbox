@@ -56,7 +56,10 @@ export async function noteRecentSenders(db: D1Database): Promise<void> {
 async function txt(name: string): Promise<string[]> {
   const res = await fetch(`${DOH}?name=${encodeURIComponent(name)}&type=TXT`, { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`DNS lookup for ${name} failed (${res.status})`);
-  const r = await res.json<{ Answer?: { type: number; data: string }[] }>();
+  const r = await res.json<{ Status?: number; Answer?: { type: number; data: string }[] }>();
+  // Only NOERROR and NXDOMAIN mean "no record"; SERVFAIL and the like would otherwise make the
+  // tree walk skip a record and apply its parent's policy instead (RFC 9989 section 4.10.1).
+  if (r.Status !== undefined && r.Status !== 0 && r.Status !== 3) throw new Error(`DNS lookup for ${name} failed (rcode ${r.Status})`);
   return (r.Answer ?? []).filter((a) => a.type === 16).map((a) => unquoteTxt(a.data));
 }
 

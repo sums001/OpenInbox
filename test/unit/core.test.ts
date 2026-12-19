@@ -113,6 +113,10 @@ describe('sender logos (BIMI)', () => {
     expect(dmarcEnforced('v=DMARC1; p=none; np=reject')).toBe(false);
     expect(dmarcEnforced('v=dmarc1; p=reject')).toBe(false);
     expect(dmarcEnforced('p=reject; v=DMARC1')).toBe(false);
+    // An invalid p=, sp= or np= makes receivers act as if p=none (RFC 9989 section 4.10.1).
+    expect(dmarcEnforced('v=DMARC1; p=reject; sp=rejct')).toBe(false);
+    expect(dmarcEnforced('v=DMARC1; p=reject; np=')).toBe(false);
+    expect(dmarcEnforced('v=DMARC1; p=Reject; sp=Quarantine')).toBe(true);
     expect(parseDmarc('v = DMARC1 ; P=Reject;')?.get('p')).toBe('Reject');
 
     // The one-click fix keeps reports and alignment, and always ends up enforced.
