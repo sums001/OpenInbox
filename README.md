@@ -248,6 +248,10 @@ If your copy was created before automatic updates were removed, its workflow sti
 > [!NOTE]
 > Don't click the Deploy button again to update. It creates a second, separate instance.
 
+### Backups
+
+Your mail lives only in your Cloudflare account. [BACKUP.md](BACKUP.md) covers what to keep (the D1 database, the R2 bucket if you use one, and the recovery key) and how to restore it.
+
 ## Troubleshooting
 
 | Problem | What to do |
