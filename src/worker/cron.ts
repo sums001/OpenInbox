@@ -41,7 +41,7 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     await safely('reparse', () => reparseQueued(env));
     await safely('domains', () => refreshPendingDomains(env));
   }
-  // Up to 25 lookups, so on their own minute: they don't share the free plan's 50 subrequests
-  // per invocation with the 10-minute jobs above.
+  // Up to 33 requests, so on their own minute: they share the free plan's 50 subrequests per
+  // invocation only with the send queue, not with the 10-minute jobs above.
   if (minute % 10 === 5 && settings.senderLogos === 'on') await safely('sender-logos', () => refreshSenderLogos(env));
 }

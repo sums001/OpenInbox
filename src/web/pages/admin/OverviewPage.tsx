@@ -34,7 +34,7 @@ import { Card, CardHeader, EmptyState, IconTile, Meter, PageHeader, PageSpinner,
 import { Button } from '../../components/ui/button';
 import { cn, storageGet, storageSet } from '../../lib/utils';
 import { ActivityRow } from './ActivityPage';
-import { useOverview } from './data';
+import { problemList, problemTotal, useOverview } from './data';
 
 export function OverviewPage() {
   const [params, setParams] = useSearchParams();
@@ -68,7 +68,8 @@ export function OverviewPage() {
   const showChecklist = requiredLeft || (anyLeft && !checklistHidden);
   const series = o.stats.series;
   const p = o.problems;
-  const problems = p.unparsed + p.failed + p.domainErrors + p.providerErrors;
+  const list = problemList(p);
+  const problems = problemTotal(list);
   const last14 = series.slice(-14);
 
   return (
@@ -145,16 +146,22 @@ export function OverviewPage() {
         <Tile icon={<Mail />} label="Unread" value={o.stats.unread} sub={`${num(o.stats.messages)} messages stored`} />
         <Tile to="/admin/inboxes" icon={<Inbox />} label="Inboxes" value={o.counts.mailboxes} sub={o.counts.aliases ? `${num(o.counts.aliases)} aliases` : 'No aliases'} />
         <Tile to="/admin/users" icon={<UsersRound />} label="Users" value={o.counts.users} sub={`${num(o.counts.providers)} sending ${o.counts.providers === 1 ? 'provider' : 'providers'}`} />
-        <Tile to="/admin/domains" icon={<Globe />} label="Domains" value={o.counts.domains} sub={p.domainErrors ? `${p.domainErrors} ${p.domainErrors === 1 ? 'needs' : 'need'} attention` : 'All healthy'} />
         <Tile
-          to="/admin/mailflow"
+          to="/admin/domains"
+          icon={<Globe />}
+          label="Domains"
+          value={o.counts.domains}
+          sub={p.domainErrors ? `${p.domainErrors} not receiving` : p.domainSendingErrors ? `${p.domainSendingErrors} with a sending problem` : 'All healthy'}
+        />
+        <Tile
+          to={list[0]?.to ?? '/admin/mailflow'}
           icon={<TriangleAlert />}
           label="Problems"
           value={problems}
           bad={problems > 0}
           sub={
             problems
-              ? [p.failed && `${p.failed} failed`, p.unparsed && `${p.unparsed} unreadable`, p.domainErrors && `${p.domainErrors} domain`, p.providerErrors && `${p.providerErrors} provider`].filter(Boolean).join(' · ')
+              ? list.map((x) => x.label).join(' · ')
               : 'All good'
           }
         />

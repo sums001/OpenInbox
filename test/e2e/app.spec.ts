@@ -126,6 +126,21 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Saved')).toBeVisible();
 
+  // Typing in a new message keeps the signature: clicking the body or the signature itself used to
+  // select the signature block, and the first key typed replaced it (it was never sent).
+  for (const target of ['.ProseMirror', '.ProseMirror div[data-oi-signature] td']) {
+    await page.goto('/mail/all/inbox');
+    await page.getByRole('button', { name: /Compose/ }).first().click();
+    await expect(page.locator('.ProseMirror table img[alt="Acme logo"]')).toBeVisible();
+    await page.locator(target).last().click();
+    await page.keyboard.type('Typed above the signature');
+    await expect(page.locator('.ProseMirror table img[alt="Acme logo"]')).toBeVisible();
+    const order = await page.locator('.ProseMirror').innerHTML();
+    expect(order.indexOf('Typed above the signature')).toBeGreaterThan(-1);
+    expect(order.indexOf('Typed above the signature')).toBeLessThan(order.indexOf('data-oi-signature'));
+    await page.getByRole('button', { name: 'Discard draft' }).first().click();
+  }
+
   // 4. Receive mail, read it, reply.
   expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'admin@example.com', subject: 'Q4 planning agenda', body: 'Can we meet Thursday about the budget?', id: 'q4-1@acme.test' }), 'maya@acme.test', 'admin@example.com')).toBe(200);
   expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'bob@example.com', subject: 'For Bob only', body: 'Private note for Bob.', id: 'bob-1@acme.test' }), 'maya@acme.test', 'bob@example.com')).toBe(200);
@@ -205,6 +220,22 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await page.keyboard.press('Escape');
   await expect(spoken).toHaveText('Selection cleared');
   await page.goto('/admin');
+  await expect(page.getByText('Mail traffic')).toBeVisible();
+
+  // Start page preference: admins can choose to land on Mail instead of Admin.
+  await page.goto('/settings/profile');
+  await expect(page.getByText('Currently opens on Admin (/admin)')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Admin', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Mail', exact: true }).click();
+  await expect(page.getByText('Currently opens on Mail (/mail/all/inbox)')).toBeVisible();
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/mail\/all\/inbox$/);
+  await expect(page.getByText('Q4 planning agenda')).toBeVisible();
+  await page.goto('/settings/profile');
+  await page.getByRole('button', { name: 'Admin', exact: true }).click();
+  await expect(page.getByText('Currently opens on Admin (/admin)')).toBeVisible();
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/admin/);
   await expect(page.getByText('Mail traffic')).toBeVisible();
 
   // 8. Bob signs in: forced password change, only his inbox, no admin.

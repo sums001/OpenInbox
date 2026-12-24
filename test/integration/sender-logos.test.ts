@@ -49,7 +49,9 @@ describe("senders' logos", () => {
     // Not looked up before the cron runs.
     expect((await threadBySubject('From Acme')).messages[0].fromLogo).toBeNull();
 
-    expect(await refreshSenderLogos(env)).toBe(4);
+    // Three domains per run, so the fourth waits for the next one.
+    expect(await refreshSenderLogos(env)).toBe(3);
+    expect(await refreshSenderLogos(env)).toBe(1);
     const acme = (await threadBySubject('From Acme')).messages[0];
     expect(acme.fromLogo).toMatch(/^\/api\/sender-logos\/acme\.test\?v=\d+$/);
     expect((await threadBySubject('From Shop')).messages[0].fromLogo).toMatch(/^\/api\/sender-logos\/mail\.shop\.test\?v=/);
@@ -77,6 +79,17 @@ describe("senders' logos", () => {
     await admin.patch('/api/admin/settings', { senderLogos: 'off' });
     expect((await threadBySubject('From Acme')).messages[0].fromLogo).toBeNull();
     expect(await admin.status('GET', acme.fromLogo)).toBe(404);
+  });
+
+  it('keeps the cached logo when a DMARC lookup fails instead of applying a parent policy', async () => {
+    await admin.patch('/api/admin/settings', { senderLogos: 'on' });
+    await deliver(email({ from: 'Shop <news@mail.shop.test>', subject: 'From Shop', auth: pass('mail.shop.test') }), { from: 'news@mail.shop.test', to: 'admin@example.com' });
+    // mail.shop.test's own p=none would apply, but its lookup fails: shop.test's p=quarantine must not be used.
+    fake.state.publicTxt['_dmarc.mail.shop.test'] = ['v=DMARC1; p=none'];
+    fake.state.publicTxtFailing.push('_dmarc.mail.shop.test');
+    expect(await refreshSenderLogos(env)).toBe(1);
+    expect((await threadBySubject('From Shop')).messages[0].fromLogo).toBeNull();
+    expect(fake.state.requests.some((r) => r.url.includes('default._bimi'))).toBe(false);
   });
 
   it('is off by default, and turning it on picks up recent senders', async () => {
