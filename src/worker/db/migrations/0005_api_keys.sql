@@ -30,16 +30,12 @@ CREATE TABLE api_idempotency (
 -- Polling (GET /api/v1/messages): each message gets the next number when it becomes visible
 -- (received, or sent), in the same batch that does it. D1 runs batches one at a time, so the
 -- numbers follow commit order even when deliveries overlap, and a cursor never skips one.
+-- Messages from before this migration keep no number: numbering them would write several rows per
+-- stored message at once, more than the free plan's day allows on a large instance. /threads and
+-- /search cover them.
 CREATE TABLE sequences (
   name TEXT PRIMARY KEY,
   value INTEGER NOT NULL
 );
 ALTER TABLE messages ADD COLUMN seq INTEGER;
-UPDATE messages SET seq = x.n
-  FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS n FROM messages
-         WHERE (direction = 'in' AND status != 'unparsed') OR status IN ('sent', 'delivered', 'bounced', 'complained')) AS x
- WHERE x.id = messages.id;
-INSERT INTO sequences (name, value) SELECT 'messages', COALESCE(MAX(seq), 0) FROM messages;
 CREATE INDEX messages_seq ON messages (mailbox_id, seq) WHERE seq IS NOT NULL;
--- Where polling starts for ?since=.
-CREATE INDEX messages_created ON messages (mailbox_id, created_at);

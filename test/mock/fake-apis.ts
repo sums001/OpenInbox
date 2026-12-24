@@ -37,22 +37,23 @@ export interface FakeState {
   customDomains: { id: string; hostname: string; service: string; zone_id: string }[];
   r2Enabled: boolean;
   buckets: string[];
-  resend: {
-    domains: { id: string; name: string; status: string; records: Record<string, unknown>[] }[];
-    emails: Record<string, unknown>[];
-    failNext: number;
-    // GET /emails/:id fails with a 500 this many times.
-    failGet: number;
-    webhooks: string[];
-    webhookEvents: Record<string, string[]>;
-  };
+  // R2's S3 API: the access key ids it accepts (the fake token's id), and the objects by
+  // "<bucket>/<key>".
+  s3Keys: string[];
+  s3Objects: Record<string, string>;
+  resend: { domains: { id: string; name: string; status: string; records: Record<string, unknown>[] }[]; emails: Record<string, unknown>[]; failNext: number; webhooks: string[] };
   brevo: { domains: Record<string, { id: number; authenticated: boolean }>; emails: Record<string, unknown>[]; credits: number };
   mailjet: { dns: Record<string, { id: number }>; emails: Record<string, unknown>[] };
   cfSending: { entitled: boolean; failNext: number; emails: Record<string, unknown>[] };
   release: { tag_name: string; html_url: string; body: string } | null;
   // Public DNS (cloudflare-dns.com): TXT records by name. Files served at https://logos.test/<path>.
   publicTxt: Record<string, string[]>;
+  // Names whose lookup answers SERVFAIL.
+  publicTxtFailing: string[];
   logos: Record<string, string>;
+  // Web Push services (FCM, Mozilla, Apple, Windows): every push received, and a status to answer
+  // per endpoint path (default 201), e.g. 410 for a subscription the browser has dropped.
+  push: { received: FakePush[]; status: Record<string, number> };
   requests: { method: string; url: string; body?: unknown }[];
   seq: number;
 }
@@ -82,16 +83,36 @@ export function createFakeState(): FakeState {
     customDomains: [],
     r2Enabled: false,
     buckets: [],
-    resend: { domains: [], emails: [], failNext: 0, failGet: 0, webhooks: [], webhookEvents: {} },
+    s3Keys: ['tok'],
+    s3Objects: {},
+    resend: { domains: [], emails: [], failNext: 0, webhooks: [] },
     brevo: { domains: {}, emails: [], credits: 300 },
     mailjet: { dns: {}, emails: [] },
     cfSending: { entitled: true, failNext: 0, emails: [] },
     release: { tag_name: 'v1.0.0', html_url: 'https://github.com/example/openinbox/releases/tag/v1.0.0', body: 'First release.' },
     publicTxt: {},
+    publicTxtFailing: [],
     logos: {},
+    push: { received: [], status: {} },
     requests: [],
     seq: 1,
   };
+}
+
+export interface FakePush {
+  endpoint: string;
+  headers: Record<string, string>;
+  body: string; // base64url of the encrypted aes128gcm body
+}
+
+// The push services browsers subscribe with. Tests use real hostnames so they keep passing when
+// the Worker only sends to known push services.
+export const PUSH_HOSTS = ['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com', 'wns2-par02p.notify.windows.com'];
+
+function base64Url(bytes: Uint8Array): string {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -129,13 +150,23 @@ export async function handleFake(state: FakeState, req: Request): Promise<Respon
   if (url.hostname === 'cloudflare-dns.com' && path === '/dns-query') {
     state.requests.push({ method: req.method, url: `doh${url.search}` });
     const name = url.searchParams.get('name') ?? '';
+    if (state.publicTxtFailing.includes(name)) return json({ Status: 2 });
     const txt = state.publicTxt[name] ?? [];
     return json({ Status: txt.length ? 0 : 3, Answer: txt.map((data) => ({ name, type: 16, TTL: 300, data: `"${data}"` })) });
+  }
+  if (PUSH_HOSTS.includes(url.hostname)) {
+    state.requests.push({ method: req.method, url: `push${path}` });
+    const headers = Object.fromEntries([...req.headers].map(([k, v]) => [k.toLowerCase(), v]));
+    state.push.received.push({ endpoint: url.href, headers, body: base64Url(new Uint8Array(await req.arrayBuffer())) });
+    const status = state.push.status[path] ?? 201;
+    return new Response(status >= 400 ? 'push service error' : null, { status });
   }
   if (url.hostname === 'logos.test') {
     state.requests.push({ method: req.method, url: `logos${path}` });
     return path in state.logos ? new Response(state.logos[path], { headers: { 'Content-Type': 'image/svg+xml' } }) : new Response('Not found', { status: 404 });
   }
+  const r2 = /^([a-z0-9_]+)\.r2\.cloudflarestorage\.com$/.exec(url.hostname);
+  if (r2) return s3(state, req, r2[1], path);
   const hostMap: Record<string, string> = { 'cf.test': 'cf', 'resend.test': 'resend', 'brevo.test': 'brevo', 'mailjet.test': 'mailjet', 'github.test': 'github' };
   if (hostMap[url.hostname]) {
     service = hostMap[url.hostname];
@@ -154,6 +185,25 @@ export async function handleFake(state: FakeState, req: Request): Promise<Respon
   if (service === 'mailjet') return mailjet(state, req, path, body);
   if (service === 'github') return state.release && /\/releases\/latest$/.test(path) ? json(state.release) : json({ message: 'Not Found' }, 404);
   return null;
+}
+
+// R2's S3 API, checking only the access key id of the signature.
+async function s3(state: FakeState, req: Request, account: string, path: string): Promise<Response> {
+  const akid = /Credential=([^/]+)\//.exec(req.headers.get('authorization') ?? '')?.[1] ?? '';
+  state.requests.push({ method: req.method, url: `r2/${account}${path}`, body: { akid } });
+  if (!state.s3Keys.includes(akid)) return new Response('<Error><Code>InvalidAccessKeyId</Code></Error>', { status: 403 });
+  const [, bucket, ...rest] = path.split('/');
+  if (!state.buckets.includes(bucket)) return new Response('<Error><Code>NoSuchBucket</Code></Error>', { status: 404 });
+  const id = `${bucket}/${decodeURIComponent(rest.join('/'))}`;
+  if (req.method === 'PUT') {
+    state.s3Objects[id] = await req.text();
+    return new Response('', { status: 200 });
+  }
+  if (req.method === 'DELETE') {
+    delete state.s3Objects[id];
+    return new Response(null, { status: 204 });
+  }
+  return id in state.s3Objects ? new Response(state.s3Objects[id]) : new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
 }
 
 function cloudflare(state: FakeState, req: Request, url: URL, path: string, body: any): Response {
@@ -232,6 +282,7 @@ function cloudflare(state: FakeState, req: Request, url: URL, path: string, body
   if (/^\/accounts\/[^/]+\/r2\/buckets$/.test(path)) {
     if (!state.r2Enabled) return fail(403, 10042, 'Please enable R2 through the Cloudflare Dashboard.');
     if (m === 'POST') {
+      if (state.buckets.includes(body.name)) return fail(409, 10004, 'The bucket you tried to create already exists, and you own it.');
       state.buckets.push(body.name);
       return ok({ name: body.name });
     }
@@ -326,12 +377,7 @@ function graphql(body: { query: string }): Response {
 }
 
 function resend(state: FakeState, req: Request, path: string, body: any): Response {
-  const auth = req.headers.get('authorization') ?? '';
-  if (!/^Bearer re_/.test(auth)) return json({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }, 401);
-  // A sending-only key: anything but sending is refused.
-  if (auth.startsWith('Bearer re_send_only') && !(path === '/emails' && req.method === 'POST')) {
-    return json({ statusCode: 401, name: 'restricted_api_key', message: 'This API key is restricted to only send emails' }, 401);
-  }
+  if (!/^Bearer re_/.test(req.headers.get('authorization') ?? '')) return json({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }, 401);
   let r: RegExpExecArray | null;
   if (path === '/domains' && req.method === 'GET') return json({ data: state.resend.domains.map(({ records: _r, ...d }) => d) });
   if (path === '/domains' && req.method === 'POST') {
@@ -374,17 +420,7 @@ function resend(state: FakeState, req: Request, path: string, body: any): Respon
   if (path === '/webhooks' && req.method === 'POST') {
     const id = `wh_${state.seq++}`;
     state.resend.webhooks.push(id);
-    state.resend.webhookEvents[id] = body.events;
     return json({ object: 'webhook', id, signing_secret: 'whsec_dGVzdC1zZWNyZXQtZm9yLXdlYmhvb2tz' });
-  }
-  if ((r = /^\/emails\/([^/]+)$/.exec(path)) && req.method === 'GET') {
-    if (state.resend.failGet > 0) {
-      state.resend.failGet--;
-      return json({ statusCode: 500, name: 'internal_server_error', message: 'Temporary failure' }, 500);
-    }
-    const e = state.resend.emails.find((x) => x.id === r![1]);
-    if (!e) return json({ statusCode: 404, name: 'not_found', message: 'Email not found' }, 404);
-    return json({ object: 'email', cc: [], bcc: [], reply_to: [], text: null, html: null, last_event: 'sent', ...e });
   }
   const hook = path.match(/^\/webhooks\/([^/]+)$/);
   if (hook && req.method === 'DELETE') {

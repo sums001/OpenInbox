@@ -36,7 +36,12 @@ Cookies don't authenticate the API, and API keys don't work for the web app's ow
 
 - **60 requests per minute** per user, across all their keys. Over that, the API answers `429`
   with a `Retry-After` header (seconds). Poll every minute or so rather than continuously: each
-  request uses some of the free plan's daily database budget.
+  request reads from the database, which has a daily limit on the free plan.
+- **Changes: about 5,000 conversations or 350 sent messages a day** per user, across all their
+  keys (a mix counts together, and each recipient counts a little). The free plan's database accepts 100,000 written rows a day for
+  the whole instance, incoming mail included, and this keeps one script from using them up. Over
+  that, changes answer `429` with the code `daily_limit` and a `Retry-After` header; reading keeps
+  working.
 - Sent mail counts against your sending providers' daily and monthly limits, exactly like mail
   sent from the web app, and falls back between providers the same way.
 - Cloudflare's free plan allows 100,000 Worker requests a day for the whole instance.
@@ -61,7 +66,7 @@ Errors use HTTP status codes and a JSON body:
 | `403` | The key lacks the permission, or you can read the mailbox but not send from it |
 | `404` | Not found, or outside the key's mailboxes |
 | `409` | Not possible in this setup, e.g. `attachments_disabled`, `no_provider` |
-| `429` | Rate limited |
+| `429` | Too many requests this minute (`rate_limited`) or changes today (`daily_limit`) |
 
 ## Endpoints
 
@@ -137,6 +142,8 @@ Messages in the order they became visible: received mail when it is stored, sent
 sent (a scheduled message appears once it goes out), newest last. Made for polling: keep the
 `nextCursor` from each response and pass it next time to get only what is new. The order is the
 order the database stored them in, so messages that arrive at the same moment are never skipped.
+It covers messages from after the instance was updated to a version with the API; for older mail
+use `GET /threads` or `GET /search`.
 
 | Query | |
 | --- | --- |
@@ -144,7 +151,7 @@ order the database stored them in, so messages that arrive at the same moment ar
 | `direction` | `in` (received) or `out` (sent) |
 | `folder` | `inbox`, `archive`, `spam` or `trash` |
 | `cursor` | `nextCursor` from the previous response. Treat it as an opaque string. |
-| `since` | Instead of `cursor`, on the first request: start with messages from this time (milliseconds since the epoch). `since=<now>` returns nothing yet and a cursor to poll from. Without either, polling starts at the oldest message. |
+| `since` | Instead of `cursor`, on the first request: start with messages that became visible at this time or later (milliseconds since the epoch). `since=<now>` returns nothing yet and a cursor to poll from. Without either, polling starts at the oldest message it covers. |
 | `limit` | 1–100, default 50 |
 
 ```json
