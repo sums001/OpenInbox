@@ -19,6 +19,7 @@ export default defineConfig(async () => {
             CF_API_TOKEN: 'test-cf-token',
             CF_API_BASE: 'https://cf.test/client/v4',
             RESEND_API_BASE: 'https://resend.test',
+            EXPO_PUSH_BASE: 'https://expo.test',
             BREVO_API_BASE: 'https://brevo.test/v3',
             MAILJET_API_BASE: 'https://mailjet.test',
             GITHUB_API_BASE: 'https://github.test',

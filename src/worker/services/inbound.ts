@@ -17,6 +17,7 @@ import { normalizeSubject, parseIdList, parseMessageId } from '../mail/threading
 import { authSpamReason, parseAuthResults } from '../mail/auth-results';
 import { newId } from '../lib/ids';
 import { log, logError } from '../lib/log';
+import { pushNewMail } from './device-push';
 import { DAY } from '../lib/time';
 import { parseJson } from '../lib/json';
 import { fitBody } from './bodies';
@@ -477,6 +478,9 @@ async function sideEffects(c: Context, o: IngestOptions, mailboxId: number, thre
     const detailed = { ...common, title: sender || 'New mail', body: p.subject?.trim() || '(no subject)' };
     const push = notifyMailboxMembers(env, mailboxId, (sub) => (wantsSubject(sub) ? detailed : plain)).catch((e) => logError('inbound.push_failed', e));
     if (o.ctx) o.ctx.waitUntil(push);
+    // And an alert on the phones connected by QR code (services/device-push.ts): only "New mail"
+    // and the address, whatever the subject setting.
+    if (o.ctx) o.ctx.waitUntil(pushNewMail(env, c.settings, mailboxId, threadId).catch((e) => logError('inbound.device_push_failed', e)));
   }
 }
 
