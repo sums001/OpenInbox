@@ -198,6 +198,8 @@ export interface ProviderInfo {
   usedToday: number;
   usedMonth: number;
   webhook: boolean;
+  sentByOthers: boolean;
+  othersCapped: boolean;
   config: Record<string, string | number>;
   domains: { domainId: number; name: string; status: 'pending' | 'verified' | 'failed'; records: DnsRecordInfo[]; lastError: string | null; checkedAt: number | null }[];
 }

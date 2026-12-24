@@ -75,6 +75,7 @@ import {
   setupSendingDomain,
   testProvider,
   updateProvider,
+  upgradeWebhooks,
 } from '../services/providers';
 import { listSuppressions, removeSuppression } from '../services/webhooks';
 import { retryMessage } from '../services/send';
@@ -382,7 +383,10 @@ admin.patch('/providers/:id', async (c) => {
   const input = await body(c, providerPatchSchema);
   // Its name, limits and order may change anywhere; its keys only on the web.
   if (input.config && Object.keys(input.config).length) assertWebApp(c);
-  await updateProvider(c.env, intParam(c, 'id'), input);
+  const id = intParam(c, 'id');
+  await updateProvider(c.env, id, input);
+  // The webhook's events follow the switch: registered again now, or by the cron if this fails.
+  if (input.sentByOthers !== undefined) await upgradeWebhooks(c.env, await settingsOf(c), id).catch(() => undefined);
   return c.json({ ok: true });
 });
 
