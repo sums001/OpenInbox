@@ -9,6 +9,8 @@ export interface Limit {
 export const LOGIN_PER_IP: Limit = { max: 20, windowMs: 15 * 60_000 };
 export const LOGIN_PER_ACCOUNT: Limit = { max: 6, windowMs: 15 * 60_000 };
 export const KEY_CHECK_PER_IP: Limit = { max: 6, windowMs: 15 * 60_000 };
+// Wrong pairing codes from one address (a short code is 40 bits and lives 5 minutes).
+export const PAIR_PER_IP: Limit = { max: 10, windowMs: 15 * 60_000 };
 // Per user across all their API keys. Counted in memory (allowRequest), so a request that only
 // reads writes nothing to D1.
 export const API_PER_USER: Limit = { max: 60, windowMs: 60_000 };
