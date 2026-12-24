@@ -647,7 +647,10 @@ function ImportExport({ box }: { box: Mailbox }) {
           </Button>
         </div>
         <p className="text-xs text-muted">
-          All extraction runs locally in your browser chunk-by-chunk with low memory usage, allowing multi-gigabyte Google Takeout files to be imported safely into your free Cloudflare Worker.
+          Files are read in your browser a piece at a time, so even multi-gigabyte Google Takeout archives work.
+        </p>
+        <p className="text-xs text-muted">
+          Each imported message counts toward the free plan's 100,000 database writes a day, and a large archive can use them up, which stops new mail from being stored until midnight UTC. Import big archives in parts over a few days. Messages already imported are skipped if you run a file again.
         </p>
       </div>
     </Card>
