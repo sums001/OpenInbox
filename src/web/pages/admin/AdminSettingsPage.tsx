@@ -8,6 +8,7 @@ import { Button, IconButton } from '../../components/ui/button';
 import { Field, Input, Select } from '../../components/ui/form';
 import { Alert, Card, CardHeader, PageHeader, PageSpinner, StatusPill } from '../../components/ui/misc';
 import { ConfirmDialog } from '../../components/ui/overlay';
+import { LogoMark } from '../../components/Logo';
 
 interface InstanceSettings {
   instanceName: string;
@@ -18,6 +19,8 @@ interface InstanceSettings {
   remoteImages: 'block' | 'allow';
   senderLogos: 'off' | 'on';
   appUrl: string | null;
+  logoUrl: string | null;
+  faviconUrl: string | null;
   version: string;
   keyRotation: boolean;
 }
@@ -66,6 +69,28 @@ function GeneralSettings() {
         </Field>
         <Field label="App address" hint="Used in webhook URLs and links. Set automatically at setup.">
           <Input value={s.appUrl ?? ''} onChange={(e) => set('appUrl', e.target.value)} placeholder="https://mail.example.com" />
+        </Field>
+        <Field label="Logo URL" hint="A logo (SVG, PNG, JPEG, GIF or WebP) to use instead of the OpenInbox icon. An https:// address or a path on this site.">
+          <div className="flex items-center gap-2.5">
+            <Input value={s.logoUrl ?? ''} onChange={(e) => set('logoUrl', e.target.value)} placeholder="https://example.com/logo.svg" className="flex-1" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface-2 p-1" title="Logo preview">
+              <LogoMark size={22} src={s.logoUrl?.trim() || null} />
+            </div>
+          </div>
+        </Field>
+        <Field label="Favicon URL" hint="The icon in browser tabs (ICO, PNG or SVG). An https:// address or a path on this site.">
+          <div className="flex items-center gap-2.5">
+            <Input value={s.faviconUrl ?? ''} onChange={(e) => set('faviconUrl', e.target.value)} placeholder="https://example.com/favicon.svg" className="flex-1" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface-2 p-1" title="Favicon preview">
+              <img
+                key={s.faviconUrl?.trim() || 'default'}
+                src={s.faviconUrl?.trim() || '/favicon.svg'}
+                alt=""
+                className="h-5 w-5 object-contain"
+                onError={(e) => (e.currentTarget.style.display = 'none')}
+              />
+            </div>
+          </div>
         </Field>
         <Field label="Largest message accepted" hint="Email Routing allows up to 25 MB. Bigger mail is rejected and the sender is told.">
           <Select value={s.maxInboundMb} onChange={(e) => set('maxInboundMb', Number(e.target.value))}>
@@ -118,8 +143,8 @@ function GeneralSettings() {
             run(
               'save',
               async () => {
-                const { version: _v, keyRotation: _k, appUrl, ...rest } = s;
-                await patch('/admin/settings', { ...rest, ...(appUrl ? { appUrl } : {}) });
+                const { version: _v, keyRotation: _k, appUrl, logoUrl, faviconUrl, ...rest } = s;
+                await patch('/admin/settings', { ...rest, ...(appUrl ? { appUrl } : {}), logoUrl: logoUrl?.trim() || null, faviconUrl: faviconUrl?.trim() || null });
                 await invalidate(['admin', 'settings'], ['session']);
               },
               'Settings saved',
