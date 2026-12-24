@@ -8,7 +8,7 @@ import { cn } from '../../lib/utils';
 import { allAccountsTokenUrl, PROVIDER_INFO, tokenTemplateUrl, type ProviderType } from '../../../shared/constants';
 import type { PermissionCheck, ProviderInfo } from '../../lib/types';
 import { Button, IconButton } from '../../components/ui/button';
-import { Field, Input, PasswordInput, SegmentedControl, Select } from '../../components/ui/form';
+import { Checkbox, Field, Input, PasswordInput, SegmentedControl, Select } from '../../components/ui/form';
 import { Alert, Badge, Card, CardHeader, Meter, PageHeader, PageSpinner, StatusDot, StatusPill } from '../../components/ui/misc';
 import { ConfirmDialog, Dialog, Menu, MenuItem, MenuSeparator } from '../../components/ui/overlay';
 import { PermissionList } from '../setup/SetupPage';
@@ -192,6 +192,11 @@ function ProviderCard({ provider: p, onChanged }: { provider: ProviderInfo; onCh
           </MenuItem>
         </Menu>
       </div>
+      {p.othersCapped && (
+        <p className="border-t border-border px-5 py-2.5 text-xs text-muted text-pretty">
+          200 messages from other apps were stored today. The rest of today's are counted toward the limits but not shown in Sent.
+        </p>
+      )}
       {PROVIDER_INFO[p.type].hasDomainApi && (p.domains.length > 0 || unconfigured.length > 0) && (
         <div className="border-t border-border">
           {p.domains.map((d) => (
@@ -456,6 +461,7 @@ function EditProviderDialog({ provider: p, onClose, onSaved }: { provider: Provi
   const [priority, setPriority] = useState(String(p.priority));
   const [config, setConfig] = useState<Record<string, string>>(Object.fromEntries(Object.entries(p.config).map(([k, v]) => [k, String(v)])));
   const [secret, setSecret] = useState('');
+  const [others, setOthers] = useState(p.sentByOthers);
   const { run, busy } = useAction();
   return (
     <Dialog
@@ -479,6 +485,7 @@ function EditProviderDialog({ provider: p, onClose, onSaved }: { provider: Provi
                     monthlyLimit: monthly ? Number(monthly) : null,
                     priority: Number(priority) || 0,
                     config: p.type === 'smtp' ? { ...config, port: Number(config.port) } : config,
+                    ...(p.type === 'resend' && others !== p.sentByOthers ? { sentByOthers: others } : {}),
                   });
                   if (secret) await post(`/admin/providers/${p.id}/webhook-secret`, { secret });
                   onSaved();
@@ -524,7 +531,18 @@ function EditProviderDialog({ provider: p, onClose, onSaved }: { provider: Provi
           )}
         </div>}
         {p.type === 'resend' && (
-          <Field label="Webhook signing secret" hint="Only if you registered the webhook yourself in the Resend dashboard (whsec_…).">
+          <Checkbox
+            label="Mail other apps send through this account"
+            hint="Counts mail your other apps send through Resend toward its limits, and shows it in Sent when it comes from an address with a mailbox. Each message costs a few database writes, and at most 200 a day are stored with their content; the rest are only counted. Showing the content needs a full-access API key."
+            checked={others}
+            onChange={setOthers}
+          />
+        )}
+        {p.type === 'resend' && (
+          <Field
+            label="Webhook signing secret"
+            hint="Only if you registered the webhook yourself in the Resend dashboard (whsec_…). Choose the email.delivered, email.bounced and email.complained events, and email.sent if mail other apps send is on."
+          >
             <Input value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="whsec_..." className="font-mono" />
           </Field>
         )}

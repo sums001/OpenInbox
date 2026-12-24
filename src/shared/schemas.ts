@@ -111,6 +111,8 @@ export const providerPatchSchema = z.object({
   monthlyLimit: z.number().int().min(0).nullable().optional(),
   isDefault: z.boolean().optional(),
   priority: z.number().int().min(0).max(1000).optional(),
+  // Resend: count and show mail other apps send through the account (off by default).
+  sentByOthers: z.boolean().optional(),
 });
 
 const bucketName = z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.');

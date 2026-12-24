@@ -45,6 +45,8 @@ export async function cleanup(env: Env): Promise<void> {
     db.prepare('DELETE FROM tracking_events WHERE created_at < ?').bind(now - 180 * DAY),
     // Links of deleted messages keep redirecting for a year after sending.
     db.prepare('DELETE FROM tracked_messages WHERE message_id IS NULL AND (sent_at IS NULL OR sent_at < ?)').bind(now - 365 * DAY),
+    // Imports that never finished (the cron handles them within minutes).
+    db.prepare('DELETE FROM provider_sent WHERE noted_at < ?').bind(now - 7 * DAY),
     db.prepare('DELETE FROM cache WHERE expires_at < ?').bind(now),
     db.prepare('DELETE FROM inbound_log WHERE received_at < ?').bind(now - 30 * DAY),
     db.prepare('DELETE FROM audit_log WHERE created_at < ?').bind(now - 365 * DAY),
