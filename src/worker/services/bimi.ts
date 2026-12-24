@@ -7,7 +7,7 @@ import type { Cloudflare } from '../cloudflare/client';
 import { applyActions, applyRecords, type DnsAction } from '../cloudflare/dns';
 import { unquoteTxt } from '../cloudflare/spf';
 import { badRequest, errorMessage, HttpError } from '../lib/errors';
-import { BIMI_MAX_SVG, bimiRecord, checkBimiSvg, checkCertificate, dmarcEnforced, enforcedDmarc, isBimi } from '../mail/bimi';
+import { BIMI_MAX_SVG, bimiRecord, checkBimiSvg, checkCertificate, dmarcEnforced, enforcedDmarc, isBimi, parseDmarc } from '../mail/bimi';
 import { readLimited } from './sender-logos';
 import { getDomain, requireCf } from './domains';
 
@@ -46,7 +46,7 @@ export async function getSenderLogo(env: Env, settings: AppSettings, base: strin
   const name = `default._bimi.${d.name}`;
   const [bimi, dmarc] = await Promise.all([txt(cf, d.zone_id, name), txt(cf, d.zone_id, `_dmarc.${d.name}`)]);
   const logo = row ? { ...urls(base, d.name, row), updatedAt: row.updated_at } : null;
-  const dmarcRecord = dmarc.find((r) => /^v=DMARC1/i.test(r)) ?? null;
+  const dmarcRecord = dmarc.find((r) => parseDmarc(r)) ?? dmarc.find((r) => /^v\s*=\s*DMARC1/i.test(r)) ?? null;
   return {
     logo,
     record: { name, expected: logo ? bimiRecord(logo.url, logo.certificateUrl) : null, current: bimi.find(isBimi) ?? null },
@@ -106,11 +106,15 @@ export async function enforceDmarc(env: Env, settings: AppSettings, domainId: nu
   const cf = await requireCf(env, settings);
   const name = `_dmarc.${d.name}`;
   const records = await cf.get<{ id: string; content: string }[]>(`/zones/${d.zone_id}/dns_records?type=TXT&name=${encodeURIComponent(name)}`);
-  const dmarc = records.filter((r) => /^v=DMARC1/i.test(unquoteTxt(r.content)));
-  if (dmarc.length > 1) throw badRequest(`${name} has ${dmarc.length} DMARC records, so receivers ignore them all. Keep one in Cloudflare DNS, then try again.`, 'dmarc_duplicate');
-  const content = enforcedDmarc(dmarc[0] ? unquoteTxt(dmarc[0].content) : null);
+  // Receivers ignore records that don't start with v=DMARC1 exactly, so only valid ones count as
+  // duplicates; without one, a lookalike such as v=dmarc1 is rewritten in place.
+  const lookalikes = records.filter((r) => /^v\s*=\s*DMARC1/i.test(unquoteTxt(r.content)));
+  const valid = lookalikes.filter((r) => parseDmarc(unquoteTxt(r.content)));
+  if (valid.length > 1) throw badRequest(`${name} has ${valid.length} DMARC records, so receivers ignore them all. Keep one in Cloudflare DNS, then try again.`, 'dmarc_duplicate');
+  const target = valid[0] ?? lookalikes[0];
+  const content = enforcedDmarc(target ? unquoteTxt(target.content) : null);
   const spec = { type: 'TXT' as const, name: '_dmarc', content, purpose: 'dmarc' as const };
-  const action: DnsAction = dmarc[0] ? { op: 'update', spec, name, type: 'TXT', content, recordId: dmarc[0].id } : { op: 'create', spec, name, type: 'TXT', content };
+  const action: DnsAction = target ? { op: 'update', spec, name, type: 'TXT', content, recordId: target.id } : { op: 'create', spec, name, type: 'TXT', content };
   const [result] = await applyActions(cf, d.zone_id, [action]);
   if (!result?.ok) throw new HttpError(502, 'dns_failed', `The DMARC record could not be written: ${result?.message ?? 'unknown error'}`);
   return { record: content, enforced: true, fix: null };
