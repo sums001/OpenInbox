@@ -17,7 +17,7 @@ No per-seat fees, no servers to run, no vendor holding your mail.
 ![Status: beta](https://img.shields.io/badge/status-beta-yellow.svg)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 
-[Features](#features) · [Screenshots](#screenshots) · [Deploy](#deploy) · [Roadmap](#roadmap) · [Contributing](#contributing)
+[Features](#features) · [Screenshots](#screenshots) · [Mobile app](#mobile-app) · [Deploy](#deploy) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
 </div>
 
@@ -32,6 +32,7 @@ No per-seat fees, no servers to run, no vendor holding your mail.
 - [Who it's for](#who-its-for)
 - [Features](#features)
 - [Screenshots](#screenshots)
+- [Mobile app](#mobile-app)
 - [How it works](#how-it-works)
 - [Deploy](#deploy)
 - [Free-tier limits](#free-tier-limits)
@@ -79,7 +80,7 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 - Notification webhooks for new mail and spam: a Discord message, or JSON for n8n, Zapier or your own code, in **Admin → Mail flow → Webhooks**.
 - Command palette and keyboard shortcuts that work with screen readers, dark mode, mobile layout.
 - [Inbox API](API.md): per-user API keys to read, search, organize and send mail from scripts and apps, and an [MCP endpoint](API.md#mcp-for-ai-agents) for AI agents.
-- An open-source [Android app](https://play.google.com/store/apps/details?id=com.czbd.openinbox) with several accounts, new-mail alerts and administration on the go. Connect it with the QR code in **Settings → Devices**. [Source and APK](https://github.com/devrkb21/openinbox-mobile).
+- An open-source [Android app](#mobile-app) with several accounts, new-mail alerts and administration on the go.
 - Push notifications for new mail on phones and desktops, even with OpenInbox closed: **Settings → Theme and notifications**.
 - Optional open and click tracking of all sent mail (one switch in Admin → Settings), with Apple Mail prefetches and link scanners counted apart from people.
 
@@ -127,6 +128,25 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
     <td width="33%" align="center"><a href="assets/screens/admin-integrations.png"><img src="assets/screens/admin-integrations.png" alt="Integrations"></a><br><sub>Integrations</sub></td>
   </tr>
 </table>
+
+## Mobile app
+
+[OpenInbox Mobile](https://github.com/devrkb21/openinbox-mobile) is an open-source Android app for your own OpenInbox. It talks only to your server, with no ads or tracking.
+
+<a href="https://play.google.com/store/apps/details?id=com.czbd.openinbox"><img src="assets/mobile/google-play.png" height="70" alt="Get it on Google Play"></a>
+
+To connect it, open **Settings → Devices → Connect a phone**, scan the code with the app, and click **Allow**. Your password never goes into the app. There's also an [APK](https://github.com/devrkb21/openinbox-mobile/releases/latest).
+
+<table>
+  <tr>
+    <td width="25%" align="center"><a href="assets/mobile/inbox.webp"><img src="assets/mobile/inbox.webp" alt="Android app, inbox"></a><br><sub>Inbox</sub></td>
+    <td width="25%" align="center"><a href="assets/mobile/conversation.webp"><img src="assets/mobile/conversation.webp" alt="Android app, a conversation"></a><br><sub>Conversation</sub></td>
+    <td width="25%" align="center"><a href="assets/mobile/dark.webp"><img src="assets/mobile/dark.webp" alt="Android app, dark mode"></a><br><sub>Dark mode</sub></td>
+    <td width="25%" align="center"><a href="assets/mobile/admin.webp"><img src="assets/mobile/admin.webp" alt="Android app, administration"></a><br><sub>Administration</sub></td>
+  </tr>
+</table>
+
+<sub>Google Play and the Google Play logo are trademarks of Google LLC.</sub>
 
 ## How it works
 
