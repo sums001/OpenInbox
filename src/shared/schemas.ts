@@ -113,14 +113,37 @@ export const providerPatchSchema = z.object({
   priority: z.number().int().min(0).max(1000).optional(),
 });
 
+const bucketName = z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.');
 export const r2Schema = z.object({
-  bucket: z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.'),
+  bucket: bucketName,
   accessKeyId: z.string().trim().min(10).max(200),
   secretAccessKey: z.string().trim().min(10).max(200),
 });
+export const r2BucketSchema = z.object({ bucket: bucketName });
+
+// A branding asset: an https: URL, or a path on this app ("/x", but not "//host" or "/\host").
+function isBrandingUrl(v: string): boolean {
+  if (v.startsWith('/')) return !v.startsWith('//') && !v.startsWith('/\\');
+  try {
+    return new URL(v).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+// '' or null clears the setting; a missing field stays missing so saving other settings leaves it alone.
+const brandingUrl = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || isBrandingUrl(v), { message: 'Use an https:// URL or a path starting with /' })
+  .transform((v) => (v === '' ? null : v))
+  .nullable()
+  .optional();
 
 export const settingsSchema = z.object({
   instanceName: z.string().trim().min(1).max(60).optional(),
+  logoUrl: brandingUrl,
+  faviconUrl: brandingUrl,
   maxInboundMb: z.number().int().min(1).max(25).optional(),
   trashRetentionDays: z.number().int().min(1).max(3650).optional(),
   spamRetentionDays: z.number().int().min(1).max(3650).optional(),
@@ -195,6 +218,7 @@ export const filterSchema = z.object({
 export const noteSchema = z.object({ body: z.string().trim().min(1).max(5000) });
 export const blockSchema = z.object({ pattern: z.string().trim().min(3).max(254), mailboxId: id.nullable().optional() });
 export const destinationSchema = z.object({ email: z.string().trim().email().max(254) });
+export const forwardRuleSchema = z.object({ domainId: id, ruleId: z.string().trim().min(1).max(64), enabled: z.boolean().optional() });
 export const trustedSenderSchema = z.object({ pattern: z.string().trim().min(3).max(254) });
 
 // The push services browsers subscribe with. The Worker POSTs to a subscription's endpoint, so

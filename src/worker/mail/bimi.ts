@@ -44,16 +44,43 @@ export function checkCertificate(pem: string): string | null {
   return null;
 }
 
-// BIMI logos are shown only for mail under an enforced DMARC policy: p=quarantine or p=reject,
-// applied to all mail (no pct below 100), with subdomains not exempted by sp=none.
-export function dmarcEnforced(record: string | null): boolean {
-  if (!record) return false;
-  const tags = new Map(record.split(';').map((t) => t.split('=').map((x) => x.trim().toLowerCase()) as [string, string]));
-  return (tags.get('p') === 'quarantine' || tags.get('p') === 'reject') && (tags.get('pct') ?? '100') === '100' && tags.get('sp') !== 'none';
+// A DMARC policy record's tags, or null when it isn't one: v=DMARC1 must come first, and its
+// value is case-sensitive (RFC 9989 section 4.8).
+export function parseDmarc(record: string): Map<string, string> | null {
+  const parts = record.split(';').map((part) => part.trim());
+  if (!/^v\s*=\s*DMARC1$/.test(parts[0] ?? '')) return null;
+  const tags = new Map<string, string>();
+  for (const part of parts.slice(1)) {
+    const index = part.indexOf('=');
+    if (index > 0) tags.set(part.slice(0, index).trim().toLowerCase(), part.slice(index + 1).trim());
+  }
+  return tags;
 }
 
+const POLICIES = new Set(['none', 'quarantine', 'reject']);
+const ONE_LEVEL_LOWER: Record<string, string> = { reject: 'quarantine', quarantine: 'none', none: 'none' };
+
+// BIMI logos are shown only for mail under an enforced DMARC policy: p=quarantine or p=reject, with
+// subdomains not exempted by sp=none. A missing p= means none, and so does an invalid p=, sp= or np=
+// (RFC 9989 section 4.10.1). Test mode (t=y) applies each policy one level lower (section 4.7).
+// Receivers still on RFC 7489 sample by pct=.
+export function dmarcEnforced(record: string | null): boolean {
+  const tags = record ? parseDmarc(record) : null;
+  if (!tags) return false;
+  if (['p', 'sp', 'np'].some((name) => tags.has(name) && !POLICIES.has(tags.get(name)!.toLowerCase()))) return false;
+  const policyOf = (name: string) => tags.get(name)?.toLowerCase();
+  const testing = tags.get('t')?.toLowerCase() === 'y';
+  const effective = (policy: string) => (testing ? ONE_LEVEL_LOWER[policy] : policy);
+  const domainPolicy = policyOf('p') ?? 'none';
+  const subdomainPolicy = policyOf('sp') ?? domainPolicy;
+  return effective(domainPolicy) !== 'none' && effective(subdomainPolicy) !== 'none' && (tags.get('pct') ?? '100') === '100';
+}
+
+// Tags RFC 9989 removed (pct, rf, ri), and test mode, which would lower the enforced policy again.
+const DROPPED_TAGS = new Set(['v', 'p', 'pct', 'rf', 'ri', 't']);
+
 // The record with an enforced policy that keeps its other tags (reports, alignment): p=quarantine
-// unless it already rejects, applied to all mail (pct dropped), subdomains no longer exempted.
+// unless it already rejects, subdomains no longer exempted.
 export function enforcedDmarc(record: string | null): string {
   const tags = (record ?? '')
     .split(';')
@@ -62,9 +89,9 @@ export function enforcedDmarc(record: string | null): string {
       const i = t.indexOf('=');
       return [t.slice(0, i).trim().toLowerCase(), t.slice(i + 1).trim()] as const;
     })
-    .filter(([name, value]) => name && value && name !== 'v');
+    .filter(([name, value]) => name && value);
   const p = tags.find(([name]) => name === 'p')?.[1].toLowerCase() === 'reject' ? 'reject' : 'quarantine';
-  const rest = tags.filter(([name, value]) => name !== 'p' && name !== 'pct' && !(name === 'sp' && value.toLowerCase() === 'none'));
+  const rest = tags.filter(([name, value]) => !DROPPED_TAGS.has(name) && !(name === 'sp' && value.toLowerCase() === 'none'));
   return ['v=DMARC1', `p=${p}`, ...rest.map(([name, value]) => `${name}=${value}`)].join('; ');
 }
 
