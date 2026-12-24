@@ -10,7 +10,7 @@ import { randomToken, sha256Hex } from '../lib/crypto';
 import { forbidden, HttpError, notFound } from '../lib/errors';
 import { MINUTE } from '../lib/time';
 import { accessibleMailboxes, type MailboxAccess } from './access';
-import { API_PER_USER, countUse } from './rate-limit';
+import { allowRequest, API_PER_USER, spendWrites } from './rate-limit';
 import { clientIp, currentUser } from './middleware';
 
 export async function newApiKey(): Promise<{ key: string; prefix: string; hash: string }> {
@@ -51,7 +51,7 @@ export const apiKeyAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
   if (!row || row.status !== 'active' || (row.expires_at !== null && row.expires_at <= now)) {
     throw new HttpError(401, 'invalid_api_key', 'This API key is not valid. It may have been deleted or expired, or its user disabled.');
   }
-  const wait = await countUse(db, `api:user:${row.user_id}`, API_PER_USER);
+  const wait = allowRequest(row.user_id);
   if (wait !== null) {
     throw new HttpError(429, 'rate_limited', `Too many requests: your API keys may make ${API_PER_USER.max} per minute together.`, { retryAfter: wait });
   }
@@ -78,6 +78,14 @@ export function currentKey(c: Context<AppBindings>): ApiKeyInfo {
   const key = c.get('apiKey');
   if (!key) throw new HttpError(401, 'unauthorized', 'API key required.');
   return key;
+}
+
+// Before a change: takes its rows from the user's daily allowance of API writes.
+export async function assertWrites(c: Context<AppBindings>, rows: number): Promise<void> {
+  const wait = await spendWrites(c.env.DB, c.get('user')!.id, rows);
+  if (wait !== null) {
+    throw new HttpError(429, 'daily_limit', "Your API keys have made all the changes they may make in a day. Reading still works.", { retryAfter: wait });
+  }
 }
 
 export function requireScope(scope: ApiScope): MiddlewareHandler<AppBindings> {

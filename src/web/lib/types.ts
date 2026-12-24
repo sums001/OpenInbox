@@ -9,6 +9,8 @@ export interface Address {
 export interface Session {
   setupComplete: boolean;
   instanceName: string;
+  logoUrl: string | null;
+  faviconUrl: string | null;
   version: string;
   storageMode: 'text' | 'r2';
   remoteImages: 'block' | 'allow';
@@ -250,7 +252,7 @@ export interface Overview {
     messages: number;
   };
   counts: { users: number; mailboxes: number; aliases: number; domains: number; providers: number };
-  problems: { unparsed: number; failed: number; scheduled: number; domainErrors: number; providerErrors: number };
+  problems: { unparsed: number; failed: number; scheduled: number; domainErrors: number; domainSendingErrors: number; providerErrors: number };
   domains: { id: number; name: string; status: string; sendingVerified: boolean; appHostname: string | null; catchAll: boolean; health: { key: string; status: string }[] }[];
   providers: { id: number; type: ProviderType; name: string; status: string; isDefault: boolean; lastError: string | null; dailyLimit: number | null; monthlyLimit: number | null; usedToday: number; usedMonth: number }[];
   checklist: { id: string; label: string; done: boolean; href: string; optional?: boolean }[];

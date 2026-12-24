@@ -227,6 +227,7 @@ describe('admin access for a phone', () => {
     const webOnly: [string, string, unknown?][] = [
       ['POST', '/cloudflare/token', { token: 'x'.repeat(40) }],
       ['POST', '/storage/r2', { bucket: 'mail', accessKeyId: 'a'.repeat(20), secretAccessKey: 's'.repeat(40) }],
+      ['POST', '/storage/r2/token', { bucket: 'mail' }],
       ['POST', '/reencrypt'],
       ['POST', '/providers', { type: 'brevo', config: { apiKey: 'xkeysib-0123456789' } }],
       ['PATCH', `/providers/${id}`, { config: { apiKey: 're_other_key_456' } }],

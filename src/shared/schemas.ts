@@ -113,14 +113,37 @@ export const providerPatchSchema = z.object({
   priority: z.number().int().min(0).max(1000).optional(),
 });
 
+const bucketName = z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.');
 export const r2Schema = z.object({
-  bucket: z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.'),
+  bucket: bucketName,
   accessKeyId: z.string().trim().min(10).max(200),
   secretAccessKey: z.string().trim().min(10).max(200),
 });
+export const r2BucketSchema = z.object({ bucket: bucketName });
+
+// A branding asset: an https: URL, or a path on this app ("/x", but not "//host" or "/\host").
+function isBrandingUrl(v: string): boolean {
+  if (v.startsWith('/')) return !v.startsWith('//') && !v.startsWith('/\\');
+  try {
+    return new URL(v).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+// '' or null clears the setting; a missing field stays missing so saving other settings leaves it alone.
+const brandingUrl = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || isBrandingUrl(v), { message: 'Use an https:// URL or a path starting with /' })
+  .transform((v) => (v === '' ? null : v))
+  .nullable()
+  .optional();
 
 export const settingsSchema = z.object({
   instanceName: z.string().trim().min(1).max(60).optional(),
+  logoUrl: brandingUrl,
+  faviconUrl: brandingUrl,
   maxInboundMb: z.number().int().min(1).max(25).optional(),
   trashRetentionDays: z.number().int().min(1).max(3650).optional(),
   spamRetentionDays: z.number().int().min(1).max(3650).optional(),
@@ -195,6 +218,7 @@ export const filterSchema = z.object({
 export const noteSchema = z.object({ body: z.string().trim().min(1).max(5000) });
 export const blockSchema = z.object({ pattern: z.string().trim().min(3).max(254), mailboxId: id.nullable().optional() });
 export const destinationSchema = z.object({ email: z.string().trim().email().max(254) });
+export const forwardRuleSchema = z.object({ domainId: id, ruleId: z.string().trim().min(1).max(64), enabled: z.boolean().optional() });
 export const trustedSenderSchema = z.object({ pattern: z.string().trim().min(3).max(254) });
 
 // Connecting a phone (services/devices.ts).
@@ -243,3 +267,33 @@ export const apiSendSchema = z
 export const apiThreadActionSchema = threadActionSchema.extend({
   action: z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'spam', 'notspam', 'trash', 'snooze', 'unsnooze', 'label', 'unlabel']),
 }).omit({ userId: true });
+// The push services browsers subscribe with. The Worker POSTs to a subscription's endpoint, so
+// it only accepts these hosts: anything else would let a user make the Worker call any URL.
+const PUSH_HOSTS = ['fcm.googleapis.com', 'web.push.apple.com'];
+const PUSH_HOST_SUFFIXES = ['.push.services.mozilla.com', '.notify.windows.com'];
+
+export function isPushEndpoint(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' || url.port || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  return PUSH_HOSTS.includes(host) || PUSH_HOST_SUFFIXES.some((s) => host.endsWith(s));
+}
+
+const pushEndpoint = z.string().trim().max(1000).refine(isPushEndpoint, 'Not a push service this server can send to.');
+
+export const pushSubscriptionSchema = z.object({
+  endpoint: pushEndpoint,
+  // base64url, unpadded: an uncompressed P-256 point (65 bytes, 0x04 first) and a 16-byte secret.
+  p256dh: z.string().trim().transform((s) => s.replace(/=+$/, '')).pipe(z.string().regex(/^B[\w-]{86}$/, 'Not a P-256 public key.')),
+  auth: z.string().trim().transform((s) => s.replace(/=+$/, '')).pipe(z.string().regex(/^[\w-]{22}$/, 'Not a 16-byte secret.')),
+});
+
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z.string().trim().max(1000),
+});
+
