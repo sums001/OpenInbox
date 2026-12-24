@@ -189,7 +189,11 @@ function CreateKey({ mailboxes, onClose, onCreated }: { mailboxes: Mailbox[]; on
         <Field label="Your password" hint="Keys keep working after you sign out, so creating one needs your password.">
           <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
         </Field>
-        {scopes.includes('send') && <Alert tone="warning">Sending through the API counts against your providers' daily limits like any other mail. Send only to people who expect to hear from you.</Alert>}
+        {scopes.includes('send') && (
+          <Alert tone="warning">
+            Sending through the API counts against your providers' daily limits like any other mail. Send only to people who expect to hear from you. For an AI agent (the MCP endpoint), leave Send off unless you need it: anyone who emails you can put instructions in front of the agent.
+          </Alert>
+        )}
       </div>
     </Dialog>
   );

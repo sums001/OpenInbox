@@ -25,6 +25,7 @@ import { apiKeyAuth, requireKeyAdmin } from './auth/api-key';
 import { relay } from './routes/relay';
 import { bimi } from './routes/bimi';
 import { tracking } from './routes/tracking';
+import { handleMcp } from './routes/mcp';
 
 export const app = new Hono<AppBindings>().basePath('/api');
 
@@ -128,6 +129,9 @@ app.use('/v1/*', apiKeyAuth);
 // A phone with admin access: the web app's admin API, without the routes marked webOnly.
 app.use('/v1/admin/*', requireKeyAdmin);
 app.route('/v1/admin', admin);
+// MCP for AI agents: each tool call runs as an Inbox API request through this app (routes/mcp.ts).
+app.post('/v1/mcp', (c) => handleMcp(c, async (req) => app.fetch(req, c.env, c.executionCtx)));
+app.get('/v1/mcp', (c) => c.json({ error: { code: 'method_not_allowed', message: 'Send MCP requests with POST.' } }, 405));
 app.route('/v1', api);
 
 // A forced password change still allows changing the password (and reading the session).
