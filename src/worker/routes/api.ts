@@ -6,7 +6,7 @@ import { Buffer } from 'node:buffer';
 import type { AppBindings, SessionUser } from '../types';
 import type { Env } from '../env';
 import { body, intParam } from '../lib/validate';
-import { apiSendSchema, apiThreadActionSchema, devicePushSchema } from '../../shared/schemas';
+import { apiSendSchema, apiThreadActionSchema, apiViewActionSchema, devicePushSchema } from '../../shared/schemas';
 import { setPushToken } from '../services/device-push';
 import { FOLDERS, type Folder } from '../../shared/constants';
 import { all, first, placeholders, run } from '../db/db';
@@ -21,7 +21,7 @@ import { audit } from '../services/audit';
 import { parseJson } from '../lib/json';
 import { contentDisposition } from '../mail/decode';
 import { normalizeAddress, type Address } from '../mail/address';
-import { applyThreadAction, getThread, listThreads, messageBody, searchThreads } from '../services/threads';
+import { applyThreadAction, getThread, listThreads, messageBody, searchThreads, viewThreadIds } from '../services/threads';
 import { attachmentBytes, cancelScheduled, deleteDraft, saveDraft, sendDraft } from '../services/send';
 import { r2Store } from '../storage';
 import { trackingEvents } from '../services/tracking';
@@ -117,13 +117,21 @@ api.get('/threads/:id', requireScope('read'), async (c) => {
   return c.json({ thread, messages });
 });
 
+// Deleting for good is only for what is already in Trash or Spam: anything else goes to Trash
+// first, so a slip (or a script's bug) can be undone.
+const DELETABLE = "('trash', 'spam')";
+// D1 binds at most 100 values a statement; the ids share it with a timestamp.
+const VIEW_ACTION_BATCH = 90;
+
 api.post('/threads/actions', requireScope('modify'), async (c) => {
   const input = await body(c, apiThreadActionSchema);
   const allowed = (await keyMailboxes(c)).map((a) => a.mailboxId);
   const rows = allowed.length
     ? await all<{ id: number; mailbox_id: number }>(
         c.env.DB,
-        `SELECT id, mailbox_id FROM threads WHERE id IN (${placeholders(input.threadIds.length)}) AND mailbox_id IN (${placeholders(allowed.length)})`,
+        `SELECT id, mailbox_id FROM threads WHERE id IN (${placeholders(input.threadIds.length)}) AND mailbox_id IN (${placeholders(allowed.length)})${
+          input.action === 'delete' ? ` AND folder IN ${DELETABLE}` : ''
+        }`,
         ...input.threadIds,
         ...allowed,
       )
@@ -134,6 +142,20 @@ api.post('/threads/actions', requireScope('modify'), async (c) => {
     until: input.until,
   });
   return c.json({ ok: true, count: rows.length });
+});
+
+// The same action on every conversation in a view ("select all", "empty Trash"), one batch per
+// request: call again with the returned cursor until it is null.
+api.post('/threads/actions/view', requireScope('modify'), async (c) => {
+  const input = await body(c, apiViewActionSchema);
+  if (input.action === 'delete' && input.view !== 'trash' && input.view !== 'spam') throw badRequest('Only Trash and Spam can be deleted for good. Move the conversations to Trash first.');
+  const mailboxIds = await mailboxScope(c, String(input.mailbox));
+  const { threads, nextCursor } = await viewThreadIds(c.env.DB, { mailboxIds, view: input.view, userId: currentUser(c).id, cursor: input.cursor, limit: VIEW_ACTION_BATCH });
+  // Counts toward the day's writes like /threads/actions. A refused batch changes nothing, so
+  // sending the same cursor again tomorrow picks up where it stopped.
+  if (threads.length) await assertWrites(c, threads.length * ROWS_PER_THREAD_ACTION);
+  await applyThreadAction(c.env, await loadSettings(c.env.DB), threads, input.action, { labelId: input.labelId, until: input.until });
+  return c.json({ ok: true, count: threads.length, nextCursor });
 });
 
 api.get('/search', requireScope('read'), async (c) => {
