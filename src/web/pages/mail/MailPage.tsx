@@ -345,24 +345,29 @@ function MailApp() {
           gPressed.current = true;
           setTimeout(() => (gPressed.current = false), 1200);
           break;
-        // In an open conversation, ↑ ↓ j k Home End move between its messages; n / p change conversation.
-        case 'j':
+        // As in Gmail: j / k change conversation everywhere; in an open conversation, n / p and
+        // ↑ ↓ Home End move between its messages.
         case 'ArrowDown':
           e.preventDefault();
           if (threadId) setMessageRequest({ kind: 'next', nonce: Date.now() });
           else step(1);
           break;
-        case 'k':
         case 'ArrowUp':
           e.preventDefault();
           if (threadId) setMessageRequest({ kind: 'prev', nonce: Date.now() });
           else step(-1);
           break;
-        case 'n':
+        case 'j':
           step(1);
           break;
-        case 'p':
+        case 'k':
           step(-1);
+          break;
+        case 'n':
+          if (threadId) setMessageRequest({ kind: 'next', nonce: Date.now() });
+          break;
+        case 'p':
+          if (threadId) setMessageRequest({ kind: 'prev', nonce: Date.now() });
           break;
         case 'Home':
         case 'End':

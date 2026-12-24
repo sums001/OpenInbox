@@ -210,6 +210,11 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await expect(page.getByRole('article', { name: /^Message 1 of 3, Maya Chen/ })).toBeFocused();
   await page.keyboard.press('End');
   await expect(page.getByRole('article', { name: /^Message 3 of 3/ })).toBeFocused();
+  // n / p move between messages too (j / k change conversation, as in Gmail).
+  await page.keyboard.press('p');
+  await expect(page.locator('[data-message-index="1"]')).toBeFocused();
+  await page.keyboard.press('n');
+  await expect(page.getByRole('article', { name: /^Message 3 of 3/ })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(spoken).toHaveText('No more messages');
   await page.keyboard.press('u');

@@ -316,8 +316,8 @@ export function ThreadView({
             <span className="mr-1 text-xs text-faint tabular-nums">
               {nav.index + 1} of {nav.total}
             </span>
-            <IconButton label="Previous" shortcut="P" onClick={nav.prev} disabled={!nav.prev} icon={<ChevronUp />} />
-            <IconButton label="Next" shortcut="N" onClick={nav.next} disabled={!nav.next} icon={<ChevronDown />} />
+            <IconButton label="Previous" shortcut="K" onClick={nav.prev} disabled={!nav.prev} icon={<ChevronUp />} />
+            <IconButton label="Next" shortcut="J" onClick={nav.next} disabled={!nav.next} icon={<ChevronDown />} />
             {sep}
           </>
         )}
