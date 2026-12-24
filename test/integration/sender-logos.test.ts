@@ -49,7 +49,9 @@ describe("senders' logos", () => {
     // Not looked up before the cron runs.
     expect((await threadBySubject('From Acme')).messages[0].fromLogo).toBeNull();
 
-    expect(await refreshSenderLogos(env)).toBe(4);
+    // Three domains per run, so the fourth waits for the next one.
+    expect(await refreshSenderLogos(env)).toBe(3);
+    expect(await refreshSenderLogos(env)).toBe(1);
     const acme = (await threadBySubject('From Acme')).messages[0];
     expect(acme.fromLogo).toMatch(/^\/api\/sender-logos\/acme\.test\?v=\d+$/);
     expect((await threadBySubject('From Shop')).messages[0].fromLogo).toMatch(/^\/api\/sender-logos\/mail\.shop\.test\?v=/);

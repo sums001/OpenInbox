@@ -14,9 +14,10 @@ import { logError } from '../lib/log';
 
 const DOH = 'https://cloudflare-dns.com/dns-query';
 // A lookup makes at most eleven requests (up to eight for the DMARC tree walk, BIMI at the domain
-// and its organizational domain, then the logo). Four domains per run is 44 requests, which run on
-// their own cron minute (cron.ts) to stay inside the free plan's 50 subrequests per invocation.
-const PER_RUN = 4;
+// and its organizational domain, then the logo). Three domains per run is 33 requests, on their own
+// cron minute (cron.ts), which leaves room for the send queue inside the free plan's 50
+// subrequests per invocation.
+const PER_RUN = 3;
 // Domains that haven't sent mail passing DMARC for this long are dropped from the cache.
 export const SENDER_LOGO_WINDOW = 30 * DAY;
 const VALID_DOMAIN = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
