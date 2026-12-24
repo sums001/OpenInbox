@@ -12,5 +12,13 @@ CREATE TABLE notify_webhooks (
   last_status TEXT,                      -- 'ok' | 'error'
   last_error TEXT,
   last_at INTEGER,
+  -- Custom sender name and avatar for Discord. An uploaded image is kept here as a small base64
+  -- data URL (TEXT, never a BLOB) and served publicly by the Worker, since Discord fetches avatars by URL.
+  username TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT,
+  avatar_image TEXT,
+  avatar_hash TEXT,
+  -- Origin the admin used when saving, so uploaded avatars resolve even without Settings → App URL.
+  public_origin TEXT,
   created_at INTEGER NOT NULL
 );

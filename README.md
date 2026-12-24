@@ -76,6 +76,7 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 - Optionally, mail your other apps send through Resend (over its SMTP or API) counts toward its limit, and shows in Sent when it comes from an address with a mailbox.
 - Threads, All Mail, search (`from:` `has:attachment` `before:`), labels, filters, snooze, scheduled and undo send.
 - Forwarding: keep the mail here and forward a copy to Gmail or any other address. Cloudflare does the forwarding, so it doesn't use your sending quota. Addresses already verified in Cloudflare show up, and Cloudflare forwarding rules for single addresses (which bypass OpenInbox) can be turned off or moved in, keeping their forward.
+- Notification webhooks for new mail and spam: a Discord message, or JSON for n8n, Zapier or your own code, in **Admin → Mail flow → Webhooks**.
 - Command palette and keyboard shortcuts that work with screen readers, dark mode, mobile layout.
 - [Inbox API](API.md): per-user API keys to read, search, organize and send mail from scripts and apps.
 - Push notifications for new mail on phones and desktops, even with OpenInbox closed: **Settings → Theme and notifications**.

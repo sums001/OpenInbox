@@ -35,6 +35,9 @@ export interface NotifyMessage {
 
 export const CLOUDFLARE_AVATAR = 'https://www.google.com/s2/favicons?domain=cloudflare.com&sz=256';
 const TIMEOUT_MS = 8000;
+// email() gets 50 external requests per invocation, and ingest uses some for its own work. More
+// matching hooks than this are skipped for that message, with a note on each skipped hook.
+export const MAX_PER_MESSAGE = 5;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const sender = (a: Address) => (a.name ? `${a.name} <${a.address}>` : a.address) || '(unknown)';
@@ -102,8 +105,21 @@ export async function sendHook(hook: NotifyHook, m: NotifyMessage): Promise<stri
   }
 }
 
+// The outcome, for the settings page. The same outcome as in the last hour writes nothing: the free
+// plan's D1 writes are counted per row, and a busy inbox would otherwise spend one per message.
 export async function recordResult(db: D1Database, id: number, error: string | null): Promise<void> {
-  await run(db, 'UPDATE notify_webhooks SET last_status = ?, last_error = ?, last_at = ? WHERE id = ?', error ? 'error' : 'ok', error, Date.now(), id);
+  const now = Date.now();
+  await run(
+    db,
+    'UPDATE notify_webhooks SET last_status = ?, last_error = ?, last_at = ? WHERE id = ? AND NOT (last_status IS ? AND last_error IS ? AND last_at > ?)',
+    error ? 'error' : 'ok',
+    error,
+    now,
+    id,
+    error ? 'error' : 'ok',
+    error,
+    now - 3_600_000,
+  );
 }
 
 export interface HookRow {
@@ -161,8 +177,13 @@ export function decodeDataUrl(dataUrl: string): { type: string; bytes: Uint8Arra
 // Called once per stored inbound message.
 export async function notifyWebhooks(env: Env, appUrl: string | null, matchAddresses: string[], m: NotifyMessage): Promise<void> {
   try {
-    const rows = await all<HookRow>(env.DB, `SELECT ${HOOK_COLUMNS} FROM notify_webhooks WHERE enabled = 1`);
-    const hooks = rows.map((r) => rowToHook(r, appUrl)).filter((h) => matches(h, m.event, matchAddresses));
+    const rows = await all<HookRow>(env.DB, `SELECT ${HOOK_COLUMNS} FROM notify_webhooks WHERE enabled = 1 ORDER BY id`);
+    const matched = rows.map((r) => rowToHook(r, appUrl)).filter((h) => matches(h, m.event, matchAddresses));
+    const hooks = matched.slice(0, MAX_PER_MESSAGE);
+    // No retries here: a failing endpoint just records its error.
+    await Promise.all(
+      matched.slice(MAX_PER_MESSAGE).map((h) => recordResult(env.DB, h.id, `Skipped: more than ${MAX_PER_MESSAGE} webhooks matched one message. Narrow their addresses or events.`)),
+    );
     await Promise.all(
       hooks.map(async (h) => {
         const error = await sendHook(h, m);

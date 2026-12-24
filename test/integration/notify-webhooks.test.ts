@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:test';
 import { useFakeApis } from '../helpers/fake';
 import { Client, deliver, email, setupInstance } from '../helpers/client';
 
@@ -94,5 +95,20 @@ describe('notification webhooks', () => {
     sent = [];
     await deliver(email({ subject: 'Again' }), { from: 'ann@sender.test', to: 'admin@example.com' });
     expect((sent[0].body as { avatar_url: string }).avatar_url).toBe('https://cdn.test/logo.png');
+  });
+
+  it('sends at most five per message, and writes an unchanged outcome once an hour', async () => {
+    for (let i = 0; i < 7; i++) await admin.post('/api/admin/notify-webhooks', { name: `Hook ${i}`, type: 'json', url: `https://hooks.test/${i}` });
+    await deliver(email({ subject: 'Busy' }), { from: 'ann@sender.test', to: 'admin@example.com' });
+    expect(sent).toHaveLength(5);
+    const hooks = (await admin.get('/api/admin/notify-webhooks')) as { name: string; lastStatus: string; lastError: string | null; lastAt: number }[];
+    expect(hooks.filter((h) => h.lastStatus === 'ok')).toHaveLength(5);
+    expect(hooks.filter((h) => h.lastError?.startsWith('Skipped')).map((h) => h.name)).toEqual(['Hook 5', 'Hook 6']);
+
+    // The same outcomes again: nothing is written.
+    const before = await env.DB.prepare('SELECT SUM(last_at) AS t FROM notify_webhooks').first<{ t: number }>();
+    await deliver(email({ subject: 'Busy again' }), { from: 'ann@sender.test', to: 'admin@example.com' });
+    expect(sent).toHaveLength(10);
+    expect(await env.DB.prepare('SELECT SUM(last_at) AS t FROM notify_webhooks').first<{ t: number }>()).toEqual(before);
   });
 });
