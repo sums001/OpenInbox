@@ -61,15 +61,17 @@ describe('new-mail alerts on phones', () => {
     expect(fake.state.expoPushes).toHaveLength(1);
   });
 
-  it("doesn't alert for spam, filtered-away mail, or other people's inboxes", async () => {
+  it("doesn't alert for spam, filtered-away or read mail, or other people's inboxes", async () => {
     const key = await connect(admin);
     await phone('POST', '/api/v1/device/push', { token: TOKEN }, key);
     const boxes = await admin.get('/api/admin/mailboxes');
     await admin.post('/api/admin/users', { name: 'Bob', role: 'member', newMailbox: { localPart: 'bob', domainId: boxes[0].domainId } });
     await admin.post(`/api/mailboxes/${boxes[0].id}/filters`, { name: 'Receipts', conditions: { subject: 'receipt' }, actions: { folder: 'archive' } });
+    await admin.post(`/api/mailboxes/${boxes[0].id}/filters`, { name: 'Digests', conditions: { subject: 'digest' }, actions: { markRead: true } });
 
     await deliver(email({ subject: 'For Bob' }), { from: 'ann@sender.test', to: 'bob@example.com' });
     await deliver(email({ subject: 'Your receipt #42' }), { from: 'shop@store.test', to: 'admin@example.com' });
+    await deliver(email({ subject: 'Weekly digest' }), { from: 'news@list.test', to: 'admin@example.com' });
     await deliver(email({ subject: 'Spoofed', from: 'boss@example.com', auth: 'mx.cloudflare.net; dmarc=fail header.from=example.com' }), { from: 'x@evil.test', to: 'admin@example.com' });
     expect(fake.state.expoPushes).toHaveLength(0);
   });

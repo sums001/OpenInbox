@@ -8,28 +8,21 @@
 import type { Env } from '../env';
 import { all, first, placeholders, run } from '../db/db';
 import { unquoteTxt } from '../cloudflare/spf';
-import { BIMI_MAX_SVG, checkBimiSvg, dmarcEnforced, isBimi } from '../mail/bimi';
+import { BIMI_MAX_SVG, checkBimiSvg, dmarcEnforced, isBimi, parseDmarc } from '../mail/bimi';
 import { DAY, HOUR } from '../lib/time';
 import { logError } from '../lib/log';
 
 const DOH = 'https://cloudflare-dns.com/dns-query';
-// A lookup makes at most five requests (BIMI and DMARC records at the domain and its
-// organizational domain, then the logo). Five domains per run is 25 requests, which run on their
-// own cron minute (cron.ts) to stay inside the free plan's 50 subrequests per invocation.
-const PER_RUN = 5;
+// A lookup makes at most eleven requests (up to eight for the DMARC tree walk, BIMI at the domain
+// and its organizational domain, then the logo). Three domains per run is 33 requests, on their own
+// cron minute (cron.ts), which leaves room for the send queue inside the free plan's 50
+// subrequests per invocation.
+const PER_RUN = 3;
 // Domains that haven't sent mail passing DMARC for this long are dropped from the cache.
 export const SENDER_LOGO_WINDOW = 30 * DAY;
 const VALID_DOMAIN = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 export const senderDomain = (address: string) => address.slice(address.lastIndexOf('@') + 1).toLowerCase();
-
-// The organizational domain, approximated without the public suffix list: the last two labels,
-// or three under a country code's common second level (example.co.uk).
-export function orgDomain(domain: string): string {
-  const labels = domain.split('.');
-  const three = labels.length > 2 && /^[a-z]{2}$/.test(labels[labels.length - 1]) && /^(co|com|net|org|ac|gov|edu|ne|or|go)$/.test(labels[labels.length - 2]);
-  return labels.slice(three ? -3 : -2).join('.');
-}
 
 // A record's tag, e.g. l= in "v=BIMI1; l=https://…".
 export function recordTag(record: string, name: string): string | undefined {
@@ -64,15 +57,52 @@ export async function noteRecentSenders(db: D1Database): Promise<void> {
 async function txt(name: string): Promise<string[]> {
   const res = await fetch(`${DOH}?name=${encodeURIComponent(name)}&type=TXT`, { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`DNS lookup for ${name} failed (${res.status})`);
-  const r = await res.json<{ Answer?: { type: number; data: string }[] }>();
+  const r = await res.json<{ Status?: number; Answer?: { type: number; data: string }[] }>();
+  // Only NOERROR and NXDOMAIN mean "no record"; SERVFAIL and the like would otherwise make the
+  // tree walk skip a record and apply its parent's policy instead (RFC 9989 section 4.10.1).
+  if (r.Status !== undefined && r.Status !== 0 && r.Status !== 3) throw new Error(`DNS lookup for ${name} failed (rcode ${r.Status})`);
   return (r.Answer ?? []).filter((a) => a.type === 16).map((a) => unquoteTxt(a.data));
 }
 
-// Looks at the domain, then its organizational domain.
-async function findRecord(domain: string, prefix: string, match: (r: string) => boolean): Promise<string | null> {
-  const org = orgDomain(domain);
-  for (const d of org === domain ? [domain] : [domain, org]) {
-    const found = (await txt(`${prefix}.${d}`)).find(match);
+// RFC 9989 section 4.10 DNS tree walk: _dmarc at the domain, then at each parent, at most eight
+// queries. Gives the domain's organizational domain and the policy record that applies to it.
+export async function discoverDmarc(domain: string, lookup: (name: string) => Promise<string[]>): Promise<{ record: string | null; organizational: string }> {
+  const labels = domain.split('.');
+  const names = [domain];
+  for (let count = Math.min(labels.length - 1, 7); count >= 1; count--) names.push(labels.slice(-count).join('.'));
+  const found: { name: string; record: string }[] = [];
+  let organizational: string | undefined;
+  let publicSuffixRecord: string | undefined;
+  for (const [index, name] of names.entries()) {
+    const records = (await lookup(`_dmarc.${name}`)).filter((record) => parseDmarc(record));
+    // Several records at one name are all discarded.
+    if (records.length !== 1) continue;
+    found.push({ name, record: records[0] });
+    // psd=n or psd=y ends the walk, even at the domain itself (section 4.10, step 2).
+    const psd = parseDmarc(records[0])?.get('psd')?.toLowerCase();
+    if (psd === 'n') {
+      organizational = name;
+      break;
+    }
+    if (psd === 'y') {
+      // Below a public suffix, the organizational domain is one label below it; psd=y at the
+      // domain itself doesn't count, so the domain is its own (section 4.10.2).
+      if (index > 0) {
+        organizational = labels.slice(-(name.split('.').length + 1)).join('.');
+        publicSuffixRecord = records[0];
+      }
+      break;
+    }
+  }
+  organizational ??= found.at(-1)?.name ?? domain;
+  const recordAt = (name: string) => found.find((entry) => entry.name === name)?.record;
+  return { organizational, record: recordAt(domain) ?? recordAt(organizational) ?? publicSuffixRecord ?? null };
+}
+
+// The BIMI record at the domain, then at its organizational domain.
+async function findBimi(domain: string, organizational: string): Promise<string | null> {
+  for (const name of organizational === domain ? [domain] : [domain, organizational]) {
+    const found = (await txt(`default._bimi.${name}`)).find(isBimi);
     if (found) return found;
   }
   return null;
@@ -100,10 +130,11 @@ export async function readLimited(res: Response, max: number): Promise<string | 
 // The domain's logo, or null when it publishes none, declines (empty l=), doesn't enforce DMARC,
 // or serves something that isn't a valid SVG Tiny PS logo over HTTPS.
 export async function lookupLogo(domain: string): Promise<string | null> {
-  const record = await findRecord(domain, 'default._bimi', isBimi);
+  const dmarc = await discoverDmarc(domain, txt);
+  if (!dmarcEnforced(dmarc.record)) return null;
+  const record = await findBimi(domain, dmarc.organizational);
   const url = record ? recordTag(record, 'l')?.split(',')[0].trim() : undefined;
   if (!url?.startsWith('https://')) return null;
-  if (!dmarcEnforced(await findRecord(domain, '_dmarc', (r) => /^v=DMARC1/i.test(r)))) return null;
   const res = await fetch(url, { headers: { accept: 'image/svg+xml' }, signal: AbortSignal.timeout(5000) });
   // res.url is where redirects ended (empty for a response that wasn't fetched, as in tests).
   if (!res.ok || !(res.url || url).startsWith('https://')) return null;

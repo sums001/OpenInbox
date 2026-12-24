@@ -27,6 +27,7 @@ import { bumpState, type AutoReply } from './mailboxes';
 import { maybeAutoReply } from './autoreply';
 import { nextSeqStmts } from '../db/sequence';
 import { noteSenderStmt, senderDomain } from './sender-logos';
+import { notifyMailboxMembers, wantsSubject } from './webpush';
 
 export interface Recipient {
   mailboxId: number;
@@ -114,6 +115,7 @@ export function readParsed(s: ScanResult, envelopeFrom: string): ParsedMessage {
 
 interface ThreadMatch {
   id: number;
+  folder: string;
   participants: string;
 }
 
@@ -126,14 +128,14 @@ export async function findThread(db: D1Database, mailboxId: number, p: ParsedMes
       mailboxId,
       ...ids,
     );
-    if (hit) return first<ThreadMatch>(db, 'SELECT id, participants FROM threads WHERE id = ?', hit.thread_id);
+    if (hit) return first<ThreadMatch>(db, 'SELECT id, folder, participants FROM threads WHERE id = ?', hit.thread_id);
   }
   // Fallback: same normalized subject and a shared participant within 30 days.
   const norm = normalizeSubject(p.subject);
   if (norm.length < 3) return null;
   const candidates = await all<ThreadMatch>(
     db,
-    'SELECT id, participants FROM threads WHERE mailbox_id = ? AND subject_norm = ? AND last_message_at > ? ORDER BY last_message_at DESC LIMIT 5',
+    'SELECT id, folder, participants FROM threads WHERE mailbox_id = ? AND subject_norm = ? AND last_message_at > ? ORDER BY last_message_at DESC LIMIT 5',
     mailboxId,
     norm,
     Date.now() - 30 * DAY,
@@ -192,7 +194,7 @@ export interface IngestOptions {
   recipient: Recipient;
   message?: ForwardableEmailMessage; // absent for imports
   ctx?: ExecutionContext;
-  folderOverride?: 'inbox' | 'archive';
+  folderOverride?: 'inbox' | 'archive' | 'trash' | 'spam';
   markRead?: boolean;
   existingRaw?: { key: string; store: 'd1' | 'r2' }; // retry of a message whose raw is already kept
 }
@@ -266,6 +268,11 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
   const folder = spamReason ? 'spam' : (actions.folder ?? o.folderOverride ?? 'inbox');
   const isRead = actions.markRead || o.markRead ? 1 : 0;
   const thread = await findThread(env.DB, mailboxId, p);
+  // Don't let an imported sibling message (e.g. Sent-only copy routed to archive) hide an inbox thread.
+  const nextFolder =
+    thread && o.folderOverride && !actions.folder && !spamReason && thread.folder === 'inbox' && folder === 'archive'
+      ? 'inbox'
+      : folder;
   const threadId = thread?.id ?? newId();
   const messageId = newId();
   const snippet = makeSnippet(p.text);
@@ -291,7 +298,7 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
              unread_count = unread_count + ?, has_attachments = MAX(has_attachments, ?), starred = MAX(starred, ?),
              last_message_at = MAX(last_message_at, ?), last_inbound_at = ?, snoozed_until = NULL, updated_at = ? WHERE id = ?`,
         )
-        .bind(folder, snippet, JSON.stringify(participants), isRead ? 0 : 1, hasAttachments ? 1 : 0, actions.star ? 1 : 0, sortTime, now, now, threadId),
+        .bind(nextFolder, snippet, JSON.stringify(participants), isRead ? 0 : 1, hasAttachments ? 1 : 0, actions.star ? 1 : 0, sortTime, now, now, threadId),
     );
   } else {
     stmts.push(
@@ -423,11 +430,6 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
   });
 
   if (!spamReason && o.message) await sideEffects(c, o, mailboxId, threadId, p, actions);
-  // New mail in an inbox: an alert on its members' phones. Not for spam, imports, or mail a filter
-  // moved out of the inbox.
-  if (!spamReason && o.message && folder === 'inbox' && o.ctx) {
-    o.ctx.waitUntil(pushNewMail(env, settings, mailboxId, threadId).catch((e) => logError('inbound.device_push_failed', e)));
-  }
   return { status: spamReason ? 'spam' : 'delivered', messageId, threadId };
 }
 
@@ -462,6 +464,23 @@ async function sideEffects(c: Context, o: IngestOptions, mailboxId: number, thre
         logError('autoreply.failed', e),
       ),
     );
+  }
+
+  // Web Push notification to user devices (phone / desktop)
+  const isInbox = (actions.folder ?? o.folderOverride ?? 'inbox') === 'inbox' && !actions.markRead && !o.markRead;
+  if (isInbox) {
+    // By default no subject or body text: notifications show on lock screens, and the payload
+    // passes through the browser vendor's push service (encrypted, but still). People who turn on
+    // "Show the subject" get the sender as the title and the subject as the text.
+    const sender = p.from.name || p.from.address;
+    const common = { url: `/mail/all/inbox/${threadId}`, threadId, tag: `thread-${threadId}` };
+    const plain = { ...common, title: 'New mail', body: sender ? `From ${sender}` : 'You have a new message.' };
+    const detailed = { ...common, title: sender || 'New mail', body: p.subject?.trim() || '(no subject)' };
+    const push = notifyMailboxMembers(env, mailboxId, (sub) => (wantsSubject(sub) ? detailed : plain)).catch((e) => logError('inbound.push_failed', e));
+    if (o.ctx) o.ctx.waitUntil(push);
+    // And an alert on the phones connected by QR code (services/device-push.ts): only "New mail"
+    // and the address, whatever the subject setting.
+    if (o.ctx) o.ctx.waitUntil(pushNewMail(env, c.settings, mailboxId, threadId).catch((e) => logError('inbound.device_push_failed', e)));
   }
 }
 

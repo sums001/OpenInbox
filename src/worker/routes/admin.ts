@@ -1,5 +1,7 @@
 // Admin API: dashboard data, users, mailboxes, domains, providers, Cloudflare token, storage,
-// settings, logs and maintenance. Mounted behind requireAdmin.
+// settings, logs and maintenance. Mounted twice (app.ts): at /api/admin behind requireAdmin for the
+// web app, and at /api/v1/admin behind requireKeyAdmin for a phone with admin access. Routes that
+// set, replace or reveal the server's credentials are marked webOnly: the phone gets 403.
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { body, intParam } from '../lib/validate';
@@ -12,11 +14,13 @@ import {
   createMailboxSchema,
   createUserSchema,
   destinationSchema,
+  forwardRuleSchema,
   domainPatchSchema,
   membersSchema,
   providerPatchSchema,
   providerSchema,
   r2Schema,
+  r2BucketSchema,
   settingsSchema,
   blockSchema,
   setupTokenSchema,
@@ -24,8 +28,9 @@ import {
   updateUserSchema,
 } from '../../shared/schemas';
 import { all, first, run } from '../db/db';
-import { loadSettings, saveSettings, type AppSettings } from '../db/settings';
+import { loadSettings, rawSetting, saveSettings, setRawSetting, type AppSettings } from '../db/settings';
 import { clientIp, currentUser } from '../auth/middleware';
+import { assertWebApp, webOnly } from '../auth/api-key';
 import { badRequest, conflict, errorMessage, HttpError, notFound } from '../lib/errors';
 import { decrypt, encrypt, encryptJson } from '../lib/crypto';
 import { newId } from '../lib/ids';
@@ -76,10 +81,11 @@ import { retryMessage } from '../services/send';
 import { enforceDmarc, fetchLogo, getSenderLogo, removeSenderLogo, setSenderLogo } from '../services/bimi';
 import { noteRecentSenders } from '../services/sender-logos';
 import { deleteBlobs } from '../services/threads';
-import { Cloudflare, cfFromEnv, DEFAULT_CF_API } from '../cloudflare/client';
+import { forwardDestinations, forwardRules, moveForwardRule, setForwardRuleEnabled } from '../services/forwarding';
+import { Cloudflare, cfFromEnv, cfToken, DEFAULT_CF_API } from '../cloudflare/client';
 import { checkPermissions, listZones, verifyToken, zoneAccess } from '../cloudflare/token';
 import { createDestination, deleteDestination, disableRule, listDestinations, listRules } from '../cloudflare/email-routing';
-import { R2S3Store, type R2Config } from '../storage/r2';
+import { R2S3Store, r2KeysFromToken, type R2Config } from '../storage/r2';
 import { detectWorker } from '../cloudflare/workers';
 
 export const admin = new Hono<AppBindings>();
@@ -353,6 +359,8 @@ admin.get('/providers', async (c) => c.json(await listProviders(c.env)));
 admin.post('/providers', async (c) => {
   const settings = await settingsOf(c);
   const input = await body(c, providerSchema);
+  // Cloudflare sends with the Worker's own binding: no key to hand over.
+  if (input.type !== 'cloudflare') assertWebApp(c);
   const r = await connectProvider(c.env, settings, input);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'provider.connected', target: input.type, ip: clientIp(c) });
   // Set up sending for every domain right away; failures show per domain and can be retried.
@@ -371,18 +379,22 @@ admin.post('/providers', async (c) => {
 });
 
 admin.patch('/providers/:id', async (c) => {
-  await updateProvider(c.env, intParam(c, 'id'), await body(c, providerPatchSchema));
+  const input = await body(c, providerPatchSchema);
+  // Its name, limits and order may change anywhere; its keys only on the web.
+  if (input.config && Object.keys(input.config).length) assertWebApp(c);
+  await updateProvider(c.env, intParam(c, 'id'), input);
   return c.json({ ok: true });
 });
 
 admin.post('/providers/:id/test', async (c) => c.json(await testProvider(c.env, intParam(c, 'id'))));
 
-admin.post('/providers/:id/webhook', async (c) => {
+// Replaces the webhook's signing secret.
+admin.post('/providers/:id/webhook', webOnly, async (c) => {
   const ok = await registerWebhook(c.env, await settingsOf(c), intParam(c, 'id'));
   return c.json({ ok });
 });
 
-admin.post('/providers/:id/webhook-secret', async (c) => {
+admin.post('/providers/:id/webhook-secret', webOnly, async (c) => {
   const { secret } = (await c.req.json()) as { secret?: string };
   if (!secret || secret.length < 10) throw badRequest('Paste the signing secret from the provider dashboard.');
   await run(c.env.DB, "UPDATE providers SET webhook_secret = ?, webhook_id = COALESCE(webhook_id, 'manual') WHERE id = ?", await encrypt(c.env, secret.trim()), intParam(c, 'id'));
@@ -422,13 +434,22 @@ admin.get('/cloudflare', async (c) => {
   });
 });
 
-admin.post('/cloudflare/token', async (c) => {
+admin.post('/cloudflare/token', webOnly, async (c) => {
   const { token } = await body(c, setupTokenSchema);
   if (c.env.CF_API_TOKEN) throw conflict('The token is set as the CF_API_TOKEN secret. Change it in the Worker settings instead.');
   const cf = new Cloudflare(token, c.env.CF_API_BASE || DEFAULT_CF_API);
   const check = await verifyToken(cf);
   if (!check.valid) throw new HttpError(400, 'invalid_token', check.message ?? 'Cloudflare rejected this token.');
   await saveSettings(c.env.DB, { cfTokenEnc: await encrypt(c.env, token) });
+  // Attachment keys derived from the old token follow the new one.
+  const settings = await settingsOf(c);
+  if (settings.r2Enc && settings.cfAccountId) {
+    const r2 = await decryptJsonSafe(c.env, settings.r2Enc).catch(() => null);
+    if (r2?.fromToken) {
+      const keys = await r2KeysFromToken(cf, token, settings.cfAccountId).catch(() => null);
+      if (keys) await saveSettings(c.env.DB, { r2Enc: await encryptJson(c.env, { ...r2, ...keys }) });
+    }
+  }
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'cloudflare.token_replaced', ip: clientIp(c) });
   return c.json({ ok: true });
 });
@@ -453,7 +474,13 @@ async function r2Info(c: { env: AppBindings['Bindings'] }, settings: AppSettings
       config = null;
     }
   }
-  return { mode: settings.storageMode, configured: !!config, bucket: config?.bucket ?? null, accessKeyId: config?.accessKeyId ? `${config.accessKeyId.slice(0, 6)}…` : null };
+  return {
+    mode: settings.storageMode,
+    configured: !!config,
+    bucket: config?.bucket ?? null,
+    accessKeyId: config?.accessKeyId ? `${config.accessKeyId.slice(0, 6)}…` : null,
+    fromToken: !!config?.fromToken,
+  };
 }
 
 async function decryptJsonSafe(env: AppBindings['Bindings'], value: string): Promise<R2Config> {
@@ -465,18 +492,29 @@ admin.get('/storage', async (c) => {
   const summary = await storageSummary(c.env, settings);
   let r2Enabled: boolean | null = null;
   let bucketPermission = false;
+  // The account's buckets, so the bucket step shows done once it exists (before its keys are in).
+  let buckets: string[] = [];
   const cf = await cfFromEnv(c.env, settings).catch(() => null);
   if (cf && settings.cfAccountId) {
     try {
-      await cf.get(`/accounts/${settings.cfAccountId}/r2/buckets`);
+      const list = await cf.get<{ buckets?: { name: string }[] }>(`/accounts/${settings.cfAccountId}/r2/buckets`);
+      buckets = (list?.buckets ?? []).map((b) => b.name);
       r2Enabled = true;
       bucketPermission = true;
     } catch (e) {
       r2Enabled = /10042|enable R2/i.test(errorMessage(e)) ? false : null;
     }
   }
-  return c.json({ ...(await r2Info(c, settings)), summary, r2Enabled, bucketPermission, accountId: settings.cfAccountId });
+  return c.json({ ...(await r2Info(c, settings)), summary, r2Enabled, bucketPermission, buckets, accountId: settings.cfAccountId });
 });
+
+async function ensureBucket(cf: Cloudflare, accountId: string, name: string): Promise<void> {
+  try {
+    await cf.request('POST', `/accounts/${accountId}/r2/buckets`, { name });
+  } catch (e) {
+    if (!/already exists|10004/i.test(errorMessage(e))) throw new HttpError(400, 'bucket_failed', errorMessage(e));
+  }
+}
 
 admin.post('/storage/bucket', async (c) => {
   const settings = await settingsOf(c);
@@ -484,15 +522,31 @@ admin.post('/storage/bucket', async (c) => {
   const { bucket } = (await c.req.json()) as { bucket?: string };
   const name = (bucket || 'openinbox-mail').toLowerCase();
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(name)) throw badRequest('Bucket names use 3-63 lowercase letters, digits and dashes.');
-  try {
-    await cf.request('POST', `/accounts/${settings.cfAccountId}/r2/buckets`, { name });
-  } catch (e) {
-    if (!/already exists|10004/i.test(errorMessage(e))) throw new HttpError(400, 'bucket_failed', errorMessage(e));
-  }
+  await ensureBucket(cf, settings.cfAccountId!, name);
   return c.json({ bucket: name });
 });
 
-admin.post('/storage/r2', async (c) => {
+// Turns attachments on with S3 keys derived from OpenInbox's own Cloudflare token, creating the
+// bucket if needed: no keys to create or paste.
+admin.post('/storage/r2/token', webOnly, async (c) => {
+  const settings = await settingsOf(c);
+  if (!settings.cfAccountId) throw conflict('OpenInbox does not know your Cloudflare account yet.');
+  const cf = await requireCf(c.env, settings);
+  const token = (await cfToken(c.env, settings))!;
+  const { bucket } = await body(c, r2BucketSchema);
+  await ensureBucket(cf, settings.cfAccountId, bucket);
+  const config: R2Config = { accountId: settings.cfAccountId, bucket, ...(await r2KeysFromToken(cf, token, settings.cfAccountId)), fromToken: true };
+  try {
+    await new R2S3Store(config).selfTest();
+  } catch (e) {
+    throw new HttpError(400, 'r2_test_failed', `R2 test failed: ${errorMessage(e)}. The Cloudflare token needs Workers R2 Storage: Edit.`);
+  }
+  await saveSettings(c.env.DB, { r2Enc: await encryptJson(c.env, config), storageMode: 'r2' });
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'storage.r2_enabled', target: bucket, details: { keys: 'cloudflare token' }, ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
+admin.post('/storage/r2', webOnly, async (c) => {
   const settings = await settingsOf(c);
   if (!settings.cfAccountId) throw conflict('OpenInbox does not know your Cloudflare account yet.');
   const input = await body(c, r2Schema);
@@ -534,6 +588,8 @@ admin.get('/settings', async (c) => {
   const s = await settingsOf(c);
   return c.json({
     instanceName: s.instanceName,
+    logoUrl: s.logoUrl,
+    faviconUrl: s.faviconUrl,
     maxInboundMb: s.maxInboundMb,
     trashRetentionDays: s.trashRetentionDays,
     spamRetentionDays: s.spamRetentionDays,
@@ -557,7 +613,7 @@ admin.patch('/settings', async (c) => {
 });
 
 // Re-encrypts every stored secret with the current ENCRYPTION_KEY (key rotation step 2 of 3).
-admin.post('/reencrypt', async (c) => {
+admin.post('/reencrypt', webOnly, async (c) => {
   const db = c.env.DB;
   const env = c.env;
   let count = 0;
@@ -569,6 +625,12 @@ admin.post('/reencrypt', async (c) => {
   const users = await all<{ id: number; totp_secret: string }>(db, 'SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL');
   for (const u of users) {
     await run(db, 'UPDATE users SET totp_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, u.totp_secret)), u.id);
+    count++;
+  }
+  // The Web Push key: losing it would silently stop notifications on every subscribed device.
+  const vapid = await rawSetting(db, 'vapid.private_key');
+  if (vapid) {
+    await setRawSetting(db, 'vapid.private_key', await encrypt(env, await decrypt(env, vapid)));
     count++;
   }
   const s = await loadSettings(db, true);
@@ -668,27 +730,23 @@ admin.delete('/blocked/:id', async (c) => {
 
 // Forwarding destinations (Email Routing destination addresses) ---------------------------------
 
-admin.get('/forwarding', async (c) => {
-  const settings = await settingsOf(c);
-  const cf = await cfFromEnv(c.env, settings).catch(() => null);
-  const local = await all<{ address: string; cf_id: string | null; verified_at: number | null }>(c.env.DB, 'SELECT address, cf_id, verified_at FROM forward_destinations ORDER BY address');
-  if (cf && settings.cfAccountId && local.length) {
-    // Refresh verification status from Cloudflare.
-    try {
-      const remote = await listDestinations(cf, settings.cfAccountId);
-      for (const l of local) {
-        const r = remote.find((x) => x.email.toLowerCase() === l.address);
-        const verified = r?.verified ? Date.parse(r.verified) : null;
-        if (verified !== l.verified_at) {
-          await run(c.env.DB, 'UPDATE forward_destinations SET verified_at = ? WHERE address = ?', verified, l.address);
-          l.verified_at = verified;
-        }
-      }
-    } catch {
-      // show the stored status
-    }
-  }
-  return c.json(local.map((l) => ({ address: l.address, verified: !!l.verified_at })));
+admin.get('/forwarding', async (c) => c.json(await forwardDestinations(c.env, await settingsOf(c), 'always')));
+
+// Cloudflare's forwarding rules for single addresses, which bypass OpenInbox (services/forwarding.ts).
+admin.get('/forwarding/rules', async (c) => c.json(await forwardRules(c.env, await settingsOf(c))));
+
+admin.post('/forwarding/rules/move', async (c) => {
+  const { domainId, ruleId } = await body(c, forwardRuleSchema);
+  const r = await moveForwardRule(c.env, await settingsOf(c), domainId, ruleId);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'forwarding.rule_moved', target: r.address, details: { to: r.to }, ip: clientIp(c) });
+  return c.json(r);
+});
+
+admin.post('/forwarding/rules/toggle', async (c) => {
+  const { domainId, ruleId, enabled } = await body(c, forwardRuleSchema);
+  await setForwardRuleEnabled(c.env, await settingsOf(c), domainId, ruleId, enabled !== false);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: enabled === false ? 'forwarding.rule_off' : 'forwarding.rule_on', target: ruleId, ip: clientIp(c) });
+  return c.json({ ok: true });
 });
 
 admin.post('/forwarding', async (c) => {
