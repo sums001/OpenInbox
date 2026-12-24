@@ -5,7 +5,7 @@ import { ArrowLeft, Check, ChevronDown, CircleCheck, CircleDashed, CircleX, Clou
 import { ApiError, errorText, get, post } from '../../lib/api';
 import { cn, downloadBlob } from '../../lib/utils';
 import { runDomainSetup } from '../../lib/domain-setup';
-import { ACCOUNT_TOKENS_URL, tokenTemplateUrl, TOKEN_PERMISSIONS } from '../../../shared/constants';
+import { ACCOUNT_TOKENS_URL, allAccountsTokenUrl, tokenTemplateUrl, TOKEN_PERMISSIONS } from '../../../shared/constants';
 import type { DomainSetupStep, PermissionCheck, ZoneInspection } from '../../lib/types';
 import { LogoMark } from '../../components/Logo';
 import { Button } from '../../components/ui/button';
@@ -660,6 +660,15 @@ function TokenForm({
                   API tokens page <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
+              <a
+                href={allAccountsTokenUrl()}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1.5 inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-fg"
+                title="Creates a user token for all your Cloudflare accounts and domains, so domains in other accounts can be added later through a relay. It can change Workers and DNS in every account you belong to."
+              >
+                My domains are in more than one Cloudflare account <ExternalLink className="h-3 w-3" />
+              </a>
               {showPerms && (
                 <ul className="mt-2.5 grid gap-x-4 gap-y-0.5 text-xs text-muted sm:grid-cols-2">
                   {TOKEN_PERMISSIONS.map((p) => (

@@ -5,7 +5,7 @@ import { del, get, patch, post, errorText } from '../../lib/api';
 import { num, timeAgo } from '../../lib/format';
 import { useAction, useInvalidate } from '../../lib/hooks';
 import { cn } from '../../lib/utils';
-import { PROVIDER_INFO, tokenTemplateUrl, type ProviderType } from '../../../shared/constants';
+import { allAccountsTokenUrl, PROVIDER_INFO, tokenTemplateUrl, type ProviderType } from '../../../shared/constants';
 import type { PermissionCheck, ProviderInfo } from '../../lib/types';
 import { Button, IconButton } from '../../components/ui/button';
 import { Checkbox, Field, Input, PasswordInput, SegmentedControl, Select } from '../../components/ui/form';
@@ -613,6 +613,13 @@ function CloudflareSection() {
               <a href={tokenTemplateUrl()} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-xs font-medium text-primary-text hover:underline">
                 Create a token with every permission filled in <ExternalLink className="h-3 w-3" />
               </a>
+              <p className="text-xs text-muted text-pretty">
+                Domains in more than one Cloudflare account?{' '}
+                <a href={allAccountsTokenUrl()} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 font-medium text-primary-text hover:underline">
+                  Create a token for all your accounts <ExternalLink className="h-3 w-3" />
+                </a>
+                . It can change Workers and DNS in every account you belong to, so use it only if they're all yours.
+              </p>
             </form>
           )}
           <dl className="grid grid-cols-[110px_1fr] gap-y-1.5 text-[12.5px]">

@@ -22,6 +22,7 @@ import { webhooks } from './routes/webhooks';
 import { devices } from './routes/devices';
 import { api } from './routes/api';
 import { apiKeyAuth, requireKeyAdmin } from './auth/api-key';
+import { relay } from './routes/relay';
 import { bimi } from './routes/bimi';
 import { tracking } from './routes/tracking';
 
@@ -100,7 +101,7 @@ app.use('*', async (c, next) => {
   c.set('settings', await loadSettings(c.env.DB));
   const path = c.req.path;
   c.set('apiKey', null);
-  if (path.startsWith('/api/webhooks/') || path.startsWith('/api/bimi/') || path.startsWith('/api/t/')) return next();
+  if (path.startsWith('/api/webhooks/') || path.startsWith('/api/relay/') || path.startsWith('/api/bimi/') || path.startsWith('/api/t/')) return next();
   // The Inbox API never reads the session cookie; apiKeyAuth sets the user from the key.
   if (path.startsWith('/api/v1/')) {
     if (!(await isSetupComplete(c.env.DB))) throw new HttpError(409, 'setup_required', 'Finish setup first.');
@@ -119,6 +120,7 @@ app.route('/setup', setup);
 app.route('/auth', auth);
 app.route('/webhooks', webhooks);
 app.route('/devices', devices);
+app.route('/relay', relay);
 app.route('/bimi', bimi);
 app.route('/t', tracking);
 
