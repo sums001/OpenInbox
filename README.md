@@ -79,6 +79,7 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 - Notification webhooks for new mail and spam: a Discord message, or JSON for n8n, Zapier or your own code, in **Admin → Mail flow → Webhooks**.
 - Command palette and keyboard shortcuts that work with screen readers, dark mode, mobile layout.
 - [Inbox API](API.md): per-user API keys to read, search, organize and send mail from scripts and apps, and an [MCP endpoint](API.md#mcp-for-ai-agents) for AI agents.
+- An open-source [Android app](https://play.google.com/store/apps/details?id=com.czbd.openinbox) with several accounts, new-mail alerts and administration on the go. Connect it with the QR code in **Settings → Devices**. [Source and APK](https://github.com/devrkb21/openinbox-mobile).
 - Push notifications for new mail on phones and desktops, even with OpenInbox closed: **Settings → Theme and notifications**.
 - Optional open and click tracking of all sent mail (one switch in Admin → Settings), with Apple Mail prefetches and link scanners counted apart from people.
 
