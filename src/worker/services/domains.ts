@@ -19,6 +19,7 @@ import {
 import { applyActions, listRecords, planRecords, type CfDnsRecord } from '../cloudflare/dns';
 import { isSpf, spfIncludes, spfLookupCount, unquoteTxt } from '../cloudflare/spf';
 import { attachCustomDomain } from '../cloudflare/workers';
+import { parseDmarc } from '../mail/bimi';
 import { badRequest, conflict, HttpError, notFound } from '../lib/errors';
 import { parseJson } from '../lib/json';
 import { newId } from '../lib/ids';
@@ -271,6 +272,10 @@ export interface DomainHealth {
 }
 
 // Live check of everything mail for this domain depends on.
+// The checks that decide whether mail arrives. The others (SPF, DKIM, DMARC, sending providers) are
+// about sending: a failure shows as a problem, but the domain still receives.
+export const RECEIVING_CHECKS = new Set(['mx', 'routing', 'catchall']);
+
 export async function checkDomainHealth(env: Env, settings: AppSettings, domainId: number): Promise<DomainHealth> {
   const cf = await requireCf(env, settings);
   const d = await getDomain(env.DB, domainId);
@@ -336,11 +341,20 @@ export async function checkDomainHealth(env: Env, settings: AppSettings, domainI
     detail: dkim ? 'cf2024-1._domainkey is published.' : 'Cloudflare DKIM key not found; Email Routing adds it when enabled.',
   });
 
-  const dmarc = at(`_dmarc.${d.name}`).find((r) => r.type === 'TXT' && /^v=DMARC1/i.test(unquoteTxt(r.content)));
+  // Receivers discard a record that doesn't start with v=DMARC1 exactly, then all of the rest when
+  // more than one remains (RFC 9989 section 4.10).
+  const lookalikes = at(`_dmarc.${d.name}`)
+    .filter((r) => r.type === 'TXT' && /^v\s*=\s*DMARC1/i.test(unquoteTxt(r.content)))
+    .map((r) => unquoteTxt(r.content));
+  const dmarc = lookalikes.filter((record) => parseDmarc(record));
   items.push(
-    dmarc
-      ? { key: 'dmarc', label: 'DMARC', status: 'ok', detail: unquoteTxt(dmarc.content) }
-      : { key: 'dmarc', label: 'DMARC', status: 'warn', detail: 'No DMARC record. Repair adds v=DMARC1; p=none.' },
+    dmarc.length > 1
+      ? { key: 'dmarc', label: 'DMARC', status: 'warn', detail: `${dmarc.length} DMARC records, so receivers ignore them all. Keep one in Cloudflare DNS.` }
+      : dmarc[0]
+        ? { key: 'dmarc', label: 'DMARC', status: 'ok', detail: dmarc[0] }
+        : lookalikes[0]
+          ? { key: 'dmarc', label: 'DMARC', status: 'warn', detail: `Receivers ignore "${lookalikes[0]}": a DMARC record must start with v=DMARC1 exactly. Fix it in Cloudflare DNS.` }
+          : { key: 'dmarc', label: 'DMARC', status: 'warn', detail: 'No DMARC record. Repair adds v=DMARC1; p=none.' },
   );
 
   const providers = await all<{ name: string; type: string; status: string; last_error: string | null }>(
@@ -374,7 +388,8 @@ export async function checkDomainHealth(env: Env, settings: AppSettings, domainI
     conflicts = [];
   }
   const health: DomainHealth = { items, conflicts, checkedAt: Date.now() };
-  const status = items.some((i) => i.status === 'error') ? 'error' : routingOk ? 'active' : d.status;
+  // 'error' means not receiving: a provider refusing the domain doesn't stop its mail arriving.
+  const status = items.some((i) => i.status === 'error' && RECEIVING_CHECKS.has(i.key)) ? 'error' : routingOk ? 'active' : d.status;
   await run(env.DB, 'UPDATE domains SET health = ?, health_checked_at = ?, status = ? WHERE id = ?', JSON.stringify(health), health.checkedAt, status, d.id);
   return health;
 }
