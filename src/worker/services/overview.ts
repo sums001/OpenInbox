@@ -6,6 +6,7 @@ import { all, first } from '../db/db';
 import { dayKey, DAY } from '../lib/time';
 import { parseJson } from '../lib/json';
 import { allQuotaUse } from './quota';
+import { RECEIVING_CHECKS } from './domains';
 import { PROVIDER_INFO, type ProviderType } from '../../shared/constants';
 
 export async function overview(env: Env, settings: AppSettings) {
@@ -90,7 +91,10 @@ export async function overview(env: Env, settings: AppSettings) {
       unparsed: problems?.unparsed ?? 0,
       failed: problems?.failed ?? 0,
       scheduled: problems?.scheduled ?? 0,
+      // Not receiving mail.
       domainErrors: domains.filter((d) => d.status === 'error').length,
+      // A failed sending check: a provider refusing the domain, or a broken SPF record.
+      domainSendingErrors: domains.filter((d) => parseJson<{ items?: { key: string; status: string }[] }>(d.health, {}).items?.some((i) => i.status === 'error' && !RECEIVING_CHECKS.has(i.key))).length,
       providerErrors: providers.filter((p) => p.status === 'error').length,
     },
     domains: domains.map((d) => {
