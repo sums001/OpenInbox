@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import worker from '../../src/worker/index';
+import { API_WRITES_PER_USER, ROWS_PER_THREAD_ACTION, rowsPerSend } from '../../src/worker/auth/rate-limit';
 import { useFakeApis } from '../helpers/fake';
 import { Client, deliver, email, ENCRYPTION_KEY, ORIGIN, setupInstance } from '../helpers/client';
 
@@ -123,17 +124,62 @@ describe('Inbox API', () => {
     expect((await call(expired.key, 'GET', '/api/v1/me')).status).toBe(401);
   });
 
-  it('rate limits each user across their keys, without writes once limited', async () => {
+  it('rate limits each user across their keys, without a write per request', async () => {
     const a = await newKey(['read']);
     const b = await newKey(['read']);
     for (let i = 0; i < 60; i++) expect((await call(i % 2 ? a.key : b.key, 'GET', '/api/v1/me')).status).toBe(200);
     const limited = await call(b.key, 'GET', '/api/v1/me');
     expect(limited.status).toBe(429);
     expect(limited.body.error.code).toBe('rate_limited');
-    const counter = () => env.DB.prepare("SELECT count FROM auth_attempts WHERE key LIKE 'api:user:%'").first<{ count: number }>();
-    expect((await counter())!.count).toBe(60);
-    await call(a.key, 'GET', '/api/v1/me');
-    expect((await counter())!.count).toBe(60);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM auth_attempts WHERE key LIKE 'api:%'").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it('stops changes, but not reading, when the day\'s writes are used up', async () => {
+    const { key } = await newKey(['read', 'send', 'modify']);
+    await deliver(email({ subject: 'One', messageId: 'one@dest.test' }), { from: 'ann@dest.test', to: 'admin@example.com' });
+    const threadIds = (await call(key, 'GET', '/api/v1/threads')).body.threads.map((t: { id: number }) => t.id);
+    const star = () => call(key, 'POST', '/api/v1/threads/actions', { threadIds, action: 'star' });
+    const send = () => call(key, 'POST', '/api/v1/messages', { from: 'admin@example.com', to: ['lead@dest.test'], subject: 'Hi', text: 'Hi' });
+    const used = async () => (await env.DB.prepare("SELECT count FROM auth_attempts WHERE key LIKE 'api:writes:%'").first<{ count: number }>())!.count;
+    expect((await star()).status).toBe(200);
+    expect(await used()).toBe(ROWS_PER_THREAD_ACTION);
+    expect((await send()).status).toBe(201);
+    expect(await used()).toBe(ROWS_PER_THREAD_ACTION + rowsPerSend(1));
+
+    // Room for one more conversation, not for a message.
+    await env.DB.prepare("UPDATE auth_attempts SET count = ? WHERE key LIKE 'api:writes:%'").bind(API_WRITES_PER_USER.max - ROWS_PER_THREAD_ACTION).run();
+    const refused = await send();
+    expect(refused.status).toBe(429);
+    expect(refused.body.error.code).toBe('daily_limit');
+    expect(fake.state.resend.emails).toHaveLength(1);
+    expect((await star()).status).toBe(200);
+    expect((await star()).status).toBe(429);
+    expect(await used()).toBe(API_WRITES_PER_USER.max);
+    expect((await call(key, 'GET', '/api/v1/threads')).status).toBe(200);
+
+    // A day later it starts over.
+    await env.DB.prepare("UPDATE auth_attempts SET window_start = window_start - ? WHERE key LIKE 'api:writes:%'").bind(API_WRITES_PER_USER.windowMs).run();
+    expect((await star()).status).toBe(200);
+    expect(await used()).toBe(ROWS_PER_THREAD_ACTION);
+  });
+
+  it('starts polling from a time, and leaves out mail from before the API', async () => {
+    const { key } = await newKey(['read']);
+    const subjects = async (query: string) => (await call(key, 'GET', `/api/v1/messages?${query}`)).body.messages.map((m: { subject: string }) => m.subject);
+    await deliver(email({ subject: 'Before', messageId: 'before@dest.test' }), { from: 'ann@dest.test', to: 'admin@example.com' });
+    await env.DB.prepare('UPDATE messages SET seq = NULL').run();
+    await deliver(email({ subject: 'First', messageId: 'first@dest.test' }), { from: 'ann@dest.test', to: 'admin@example.com' });
+    await deliver(email({ subject: 'Second', messageId: 'second@dest.test' }), { from: 'ann@dest.test', to: 'admin@example.com' });
+    // Two messages in the same millisecond, or with the clock behind, still get growing numbers.
+    const seqs = (await env.DB.prepare('SELECT seq FROM messages WHERE seq IS NOT NULL ORDER BY id').all<{ seq: number }>()).results.map((r) => r.seq);
+    expect(seqs[1]).toBeGreaterThan(seqs[0]);
+    expect(await subjects('limit=10')).toEqual(['First', 'Second']);
+    expect(await subjects('since=0')).toEqual(['First', 'Second']);
+    expect(await subjects(`since=${seqs[1]}`)).toEqual(['Second']);
+    // A time in the future starts from now: what arrives next isn't skipped.
+    const { nextCursor } = (await call(key, 'GET', `/api/v1/messages?since=${Date.now() + 3_600_000}`)).body;
+    await deliver(email({ subject: 'Third', messageId: 'third@dest.test' }), { from: 'ann@dest.test', to: 'admin@example.com' });
+    expect(await subjects(`cursor=${nextCursor}`)).toEqual(['Third']);
   });
 
   it('finishes a send that stopped before it was queued when the request is retried', async () => {
@@ -217,6 +263,16 @@ describe('Inbox API', () => {
     expect(await list('trash')).toHaveLength(4);
     expect((await call(key, 'POST', '/api/v1/threads/actions/view', { view: 'trash', action: 'delete' })).body).toMatchObject({ count: 4, nextCursor: null });
     expect(await list('trash')).toHaveLength(0);
+
+    // A whole view counts toward the day's writes, and a refused batch changes nothing.
+    const used = async () => (await env.DB.prepare("SELECT count FROM auth_attempts WHERE key LIKE 'api:writes:%'").first<{ count: number }>())!.count;
+    expect(await used()).toBe(10 * ROWS_PER_THREAD_ACTION);
+    for (let i = 0; i < 3; i++) await deliver(email({ subject: `More ${i}` }), { from: 'ann@sender.test', to: 'admin@example.com' });
+    await env.DB.prepare("UPDATE auth_attempts SET count = ? WHERE key LIKE 'api:writes:%'").bind(API_WRITES_PER_USER.max - 2 * ROWS_PER_THREAD_ACTION).run();
+    const refused = await call(key, 'POST', '/api/v1/threads/actions/view', { view: 'inbox', action: 'archive' });
+    expect(refused.status).toBe(429);
+    expect(refused.body.error.code).toBe('daily_limit');
+    expect(await list('inbox')).toHaveLength(3);
 
     const reader = await newKey(['read']);
     expect((await call(reader.key, 'POST', '/api/v1/threads/actions/view', { view: 'inbox', action: 'read' })).status).toBe(403);

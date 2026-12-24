@@ -82,6 +82,26 @@ describe('sender logo', () => {
     const dup = await admin.request('POST', `/api/admin/domains/${domainId}/dmarc/enforce`, {});
     expect(dup.status).toBe(400);
     expect((await dup.json<{ error: { code: string } }>()).error.code).toBe('dmarc_duplicate');
+    // Domain health is ok only with exactly one record (RFC 9989 discards them all when there are more).
+    const dmarcHealth = async () => (await admin.post(`/api/admin/domains/${domainId}/check`, {})).items.find((item: { key: string }) => item.key === 'dmarc');
+    expect(await dmarcHealth()).toMatchObject({ status: 'warn', detail: expect.stringMatching(/2 DMARC records/) });
+    fake.state.dns.zone_example = fake.state.dns.zone_example.filter((r) => r.id !== 'dup');
+    expect(await dmarcHealth()).toMatchObject({ status: 'ok', detail: 'v=DMARC1; p=quarantine' });
+    // A record that doesn't start with v=DMARC1 exactly is ignored by receivers, and doesn't count as a duplicate.
+    fake.state.dns.zone_example.push({ id: 'lower', type: 'TXT', name: '_dmarc.example.com', content: '"v=dmarc1; p=none"' });
+    expect(await dmarcHealth()).toMatchObject({ status: 'ok', detail: 'v=DMARC1; p=quarantine' });
+    expect((await admin.get(`/api/admin/domains/${domainId}/logo`)).dmarc).toMatchObject({ record: 'v=DMARC1; p=quarantine', enforced: true });
+    expect((await admin.post(`/api/admin/domains/${domainId}/dmarc/enforce`, {})).record).toBe('v=DMARC1; p=quarantine');
+    expect(dmarc().map((r) => unquoteTxt(r.content))).toEqual(['v=DMARC1; p=quarantine', 'v=dmarc1; p=none']);
+    fake.state.dns.zone_example = fake.state.dns.zone_example.filter((r) => r.name !== '_dmarc.example.com' || r.id === 'lower');
+    expect(await dmarcHealth()).toMatchObject({ status: 'warn', detail: expect.stringMatching(/v=DMARC1 exactly/) });
+    expect((await admin.get(`/api/admin/domains/${domainId}/logo`)).dmarc).toMatchObject({ record: 'v=dmarc1; p=none', enforced: false });
+    // Enforcing rewrites the lookalike in place rather than adding a second record.
+    await admin.post(`/api/admin/domains/${domainId}/dmarc/enforce`, {});
+    expect(dmarc().map((r) => unquoteTxt(r.content))).toEqual(['v=DMARC1; p=quarantine']);
+    expect(await dmarcHealth()).toMatchObject({ status: 'ok', detail: 'v=DMARC1; p=quarantine' });
+    fake.state.dns.zone_example = fake.state.dns.zone_example.filter((r) => r.name !== '_dmarc.example.com');
+    expect(await dmarcHealth()).toMatchObject({ status: 'warn', detail: expect.stringMatching(/No DMARC record/) });
   });
 
   it('loads a logo from an address, checked like a file', async () => {

@@ -10,8 +10,8 @@ import { randomToken, sha256Hex } from '../lib/crypto';
 import { forbidden, HttpError, notFound } from '../lib/errors';
 import { MINUTE } from '../lib/time';
 import { accessibleMailboxes, type MailboxAccess } from './access';
-import { API_PER_USER, countUse } from './rate-limit';
-import { clientIp } from './middleware';
+import { allowRequest, API_PER_USER, spendWrites } from './rate-limit';
+import { clientIp, currentUser } from './middleware';
 
 export async function newApiKey(): Promise<{ key: string; prefix: string; hash: string }> {
   const key = API_KEY_PREFIX + randomToken(24);
@@ -51,7 +51,7 @@ export const apiKeyAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
   if (!row || row.status !== 'active' || (row.expires_at !== null && row.expires_at <= now)) {
     throw new HttpError(401, 'invalid_api_key', 'This API key is not valid. It may have been deleted or expired, or its user disabled.');
   }
-  const wait = await countUse(db, `api:user:${row.user_id}`, API_PER_USER);
+  const wait = allowRequest(row.user_id);
   if (wait !== null) {
     throw new HttpError(429, 'rate_limited', `Too many requests: your API keys may make ${API_PER_USER.max} per minute together.`, { retryAfter: wait });
   }
@@ -80,12 +80,43 @@ export function currentKey(c: Context<AppBindings>): ApiKeyInfo {
   return key;
 }
 
+// Before a change: takes its rows from the user's daily allowance of API writes.
+export async function assertWrites(c: Context<AppBindings>, rows: number): Promise<void> {
+  const wait = await spendWrites(c.env.DB, c.get('user')!.id, rows);
+  if (wait !== null) {
+    throw new HttpError(429, 'daily_limit', "Your API keys have made all the changes they may make in a day. Reading still works.", { retryAfter: wait });
+  }
+}
+
 export function requireScope(scope: ApiScope): MiddlewareHandler<AppBindings> {
   return async (c, next) => {
     if (!currentKey(c).scopes.includes(scope)) throw forbidden(`This API key lacks the "${scope}" permission.`);
     return next();
   };
 }
+
+// The admin API for a phone with admin access (/api/v1/admin). The key needs the admin scope, and
+// its user must be an admin right now: the role is read with the key on every request, so a
+// demoted admin's phone loses it at once.
+export const requireKeyAdmin: MiddlewareHandler<AppBindings> = async (c, next) => {
+  if (!currentKey(c).scopes.includes('admin')) {
+    throw forbidden('This key has no admin access. An admin can give it to a phone while allowing it to connect, in OpenInbox: Settings > Devices.');
+  }
+  const { role } = currentUser(c);
+  if (role !== 'admin' && role !== 'owner') throw forbidden('Only admins can do this, and this key belongs to an account that is no longer an admin.');
+  return next();
+};
+
+// Admin routes that set, replace or reveal the server's credentials answer only the signed-in web
+// app, never a key: a lost phone with admin access must not give them away.
+export function assertWebApp(c: Context<AppBindings>): void {
+  if (c.get('apiKey')) throw new HttpError(403, 'web_only', "Do this in OpenInbox on the web: it changes the server's credentials.");
+}
+
+export const webOnly: MiddlewareHandler<AppBindings> = async (c, next) => {
+  assertWebApp(c);
+  return next();
+};
 
 // The user's mailboxes, narrowed to the ones the key is limited to.
 export async function keyMailboxes(c: Context<AppBindings>): Promise<MailboxAccess[]> {

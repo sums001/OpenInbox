@@ -1,21 +1,25 @@
 // Phones connected to this account: the OpenInbox app, connected by scanning a QR code shown here
 // (services/devices.ts on the server). The phone never sees the password, and a code is useless
-// until the person allows the phone that claimed it.
+// until the person allows the phone that claimed it. An admin may also give the phone admin access.
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { renderSVG } from 'uqr';
-import { CircleCheck, CircleX, Smartphone, Trash } from 'lucide-react';
-import { del, get, post } from '../lib/api';
+import { CircleCheck, CircleX, ShieldOff, Smartphone, Trash } from 'lucide-react';
+import { del, get, patch, post } from '../lib/api';
 import { timeAgo } from '../lib/format';
 import { useAction, useInterval } from '../lib/hooks';
+import { useIsAdmin } from '../lib/session';
 import { Button } from './ui/button';
-import { Card, CardHeader, CopyButton } from './ui/misc';
+import { Switch } from './ui/form';
+import { Badge, Card, CardHeader, CopyButton } from './ui/misc';
 import { Dialog } from './ui/overlay';
 
 interface Device {
   id: number;
   name: string;
   platform: string | null;
+  // Admin access: the admin API, except changes to credentials.
+  admin: boolean;
   createdAt: number;
   lastUsedAt: number | null;
   lastUsedIp: string | null;
@@ -58,14 +62,28 @@ export function Phones() {
           {q.data.map((d) => (
             <div key={d.id} className="flex items-center gap-3 px-5 py-3">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium">
-                  {d.name}
-                  {d.platform && PLATFORMS[d.platform] && <span className="font-normal text-muted"> · {PLATFORMS[d.platform]}</span>}
+                <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                  <span>
+                    {d.name}
+                    {d.platform && PLATFORMS[d.platform] && <span className="font-normal text-muted"> · {PLATFORMS[d.platform]}</span>}
+                  </span>
+                  {d.admin && <Badge tone="primary">Admin</Badge>}
                 </div>
                 <div className="text-xs text-muted">
                   {d.lastUsedAt ? `active ${timeAgo(d.lastUsedAt)}${d.lastUsedIp ? ` from ${d.lastUsedIp}` : ''}` : 'not used yet'} · connected {timeAgo(d.createdAt)}
                 </div>
               </div>
+              {d.admin && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={<ShieldOff className="h-3.5 w-3.5" />}
+                  loading={busy === `admin${d.id}`}
+                  onClick={() => run(`admin${d.id}`, () => patch(`/account/devices/${d.id}`, { admin: false }).then(() => q.refetch()), `${d.name} no longer has admin access`)}
+                >
+                  Remove admin
+                </Button>
+              )}
               <Button
                 size="xs"
                 variant="ghost"
@@ -91,6 +109,8 @@ type View = 'waiting' | 'claimed' | 'allowed' | 'denied' | 'expired';
 function PairDialog({ pairing, onClose, onNewCode, onConnected }: { pairing: Pairing; onClose: () => void; onNewCode: () => void; onConnected: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   const [decided, setDecided] = useState<'allowed' | 'denied' | null>(null);
+  const [admin, setAdmin] = useState(false);
+  const isAdmin = useIsAdmin();
   const { run, busy } = useAction();
   // Ask every 2 seconds whether a phone has claimed the code, until it's decided or gone.
   const q = useQuery({
@@ -108,7 +128,7 @@ function PairDialog({ pairing, onClose, onNewCode, onConnected }: { pairing: Pai
   const platform = state?.platform && PLATFORMS[state.platform] ? ` (${PLATFORMS[state.platform]})` : '';
   const decide = (allow: boolean) =>
     run(allow ? 'allow' : 'deny', async () => {
-      await post(`/account/devices/pairing/${pairing.id}`, { allow });
+      await post(`/account/devices/pairing/${pairing.id}`, { allow, admin: allow && admin });
       setDecided(allow ? 'allowed' : 'denied');
       if (allow) onConnected();
     });
@@ -182,13 +202,26 @@ function PairDialog({ pairing, onClose, onNewCode, onConnected }: { pairing: Pai
           <p className="text-sm text-muted">
             It will be able to read, send and organize your mail. Allow it only if it's your phone and you scanned this code just now.
           </p>
+          {isAdmin && (
+            <div className="flex items-start justify-between gap-4 rounded-lg border border-border p-3 text-left">
+              <div>
+                <div className="text-sm font-medium text-fg">Admin access</div>
+                <div className="text-xs text-muted">
+                  The phone can also manage users, inboxes, domains and settings. Credentials, like the Cloudflare token and provider keys, can be changed only here on the web.
+                </div>
+              </div>
+              <Switch checked={admin} onChange={setAdmin} label="Admin access" />
+            </div>
+          )}
         </div>
       )}
       {view === 'allowed' && (
         <div className="space-y-3 text-center">
           <CircleCheck className="mx-auto h-10 w-10 text-success" />
           <div className="text-base font-medium text-fg">{name} is connected</div>
-          <p className="text-sm text-muted">It's listed under Phones. Disconnect it there at any time.</p>
+          <p className="text-sm text-muted">
+            {admin ? "It's listed under Phones, with admin access. Remove that or disconnect the phone there at any time." : "It's listed under Phones. Disconnect it there at any time."}
+          </p>
         </div>
       )}
       {view === 'denied' && (
