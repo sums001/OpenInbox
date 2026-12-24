@@ -2,15 +2,15 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { body } from '../lib/validate';
-import { apiKeySchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
-import { createPairing, decidePairing, listDevices, pairingStatus } from '../services/devices';
+import { apiKeySchema, deviceUpdateSchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
+import { createPairing, decidePairing, listDevices, pairingStatus, removeDeviceAdmin } from '../services/devices';
 import { intParam } from '../lib/validate';
 import { all, first, run } from '../db/db';
 import { currentUser, clientIp } from '../auth/middleware';
 import { verifyPassword } from '../lib/password';
 import { decrypt, encrypt } from '../lib/crypto';
 import { hashRecoveryCode, matchTotpStep, newRecoveryCodes, newTotpSecret, otpauthUri } from '../lib/totp';
-import { badRequest, HttpError, notFound } from '../lib/errors';
+import { badRequest, forbidden, HttpError, notFound } from '../lib/errors';
 import { changePassword, type UserRow } from '../services/users';
 import { audit } from '../services/audit';
 import { accessibleMailboxes } from '../auth/access';
@@ -267,6 +267,18 @@ account.delete('/devices/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+// Admin access is given only while allowing a phone to connect, when the person sees which phone
+// it is. Here it can only be taken away.
+account.patch('/devices/:id', async (c) => {
+  const user = currentUser(c);
+  const { admin } = await body(c, deviceUpdateSchema);
+  if (admin) throw badRequest('Admin access is given when a phone connects. Disconnect the phone and connect it again to give it admin access.');
+  const r = await removeDeviceAdmin(c.env.DB, user.id, intParam(c, 'id'));
+  if (!r) throw notFound('Phone not found.');
+  if (r.changed) await audit(c.env.DB, { userId: user.id, action: 'account.device_admin_removed', target: r.name, ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
 // The QR code carries the address the phone connects to: the App address, or this one.
 account.post('/devices/pairing', async (c) => {
   const server = c.get('settings').appUrl ?? new URL(c.req.url).origin;
@@ -275,10 +287,13 @@ account.post('/devices/pairing', async (c) => {
 
 account.get('/devices/pairing/:id', async (c) => c.json(await pairingStatus(c.env.DB, currentUser(c).id, intParam(c, 'id'))));
 
+// `admin`: the phone also gets the admin API (/api/v1/admin), which only admins can give.
 account.post('/devices/pairing/:id', async (c) => {
   const user = currentUser(c);
-  const { allow } = await body(c, pairDecisionSchema);
-  const r = await decidePairing(c.env, user.id, intParam(c, 'id'), allow);
-  await audit(c.env.DB, { userId: user.id, action: allow ? 'account.device_connected' : 'account.device_denied', target: r.name, ip: clientIp(c) });
+  const { allow, admin } = await body(c, pairDecisionSchema);
+  if (admin && user.role !== 'admin' && user.role !== 'owner') throw forbidden('Only admins can give a phone admin access.');
+  const r = await decidePairing(c.env, user.id, intParam(c, 'id'), allow, admin);
+  const details = allow && admin ? { admin: true } : null;
+  await audit(c.env.DB, { userId: user.id, action: allow ? 'account.device_connected' : 'account.device_denied', target: r.name, details, ip: clientIp(c) });
   return c.json(r);
 });
