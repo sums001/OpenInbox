@@ -30,12 +30,15 @@ export const DEFAULT_SETTINGS = {
   spamPolicy: 'spam' as SpamPolicy,
   remoteImages: 'block' as RemoteImagesPolicy,
   senderLogos: 'off' as SenderLogosPolicy,
+  tracking: 'off' as TrackingPolicy,
 };
 
 export type SpamPolicy = 'spam' | 'reject' | 'off';
 export type RemoteImagesPolicy = 'block' | 'allow';
 // Senders' BIMI logos next to their mail, for the whole instance.
 export type SenderLogosPolicy = 'off' | 'on';
+// Open and click tracking of all mail people send, for the whole instance.
+export type TrackingPolicy = 'off' | 'on';
 
 export const PROVIDER_TYPES = ['resend', 'brevo', 'mailjet', 'cloudflare', 'smtp'] as const;
 export type ProviderType = (typeof PROVIDER_TYPES)[number];

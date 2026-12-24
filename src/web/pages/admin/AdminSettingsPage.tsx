@@ -18,6 +18,7 @@ interface InstanceSettings {
   spamPolicy: 'spam' | 'reject' | 'off';
   remoteImages: 'block' | 'allow';
   senderLogos: 'off' | 'on';
+  tracking: 'off' | 'on';
   appUrl: string | null;
   logoUrl: string | null;
   faviconUrl: string | null;
@@ -131,6 +132,12 @@ function GeneralSettings() {
           <Select value={s.senderLogos} onChange={(e) => set('senderLogos', e.target.value as InstanceSettings['senderLogos'])}>
             <option value="off">Off: show initials</option>
             <option value="on">Show senders' logos</option>
+          </Select>
+        </Field>
+        <Field label="Open and click tracking" hint="Adds a tracking image and redirects links in all mail your users send, to show opens and clicks under each sent message. It can make spam filters more suspicious, and some laws require the recipient's consent.">
+          <Select value={s.tracking} onChange={(e) => set('tracking', e.target.value as InstanceSettings['tracking'])}>
+            <option value="off">Off</option>
+            <option value="on">Track all sent mail</option>
           </Select>
         </Field>
       </div>
