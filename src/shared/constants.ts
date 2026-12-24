@@ -31,9 +31,14 @@ export const DEFAULT_SETTINGS = {
   remoteImages: 'block' as RemoteImagesPolicy,
   senderLogos: 'off' as SenderLogosPolicy,
   tracking: 'off' as TrackingPolicy,
+  // Off by default: a zone added to any account the token reaches shouldn't get Email Routing and
+  // DNS changes unless the admin asked for that.
+  autoDomains: 'off' as AutoDomainsPolicy,
 };
 
 export type SpamPolicy = 'spam' | 'reject' | 'off';
+// 'on': every zone the Cloudflare token can reach, in any account, is added and set up by itself.
+export type AutoDomainsPolicy = 'on' | 'off';
 export type RemoteImagesPolicy = 'block' | 'allow';
 // Senders' BIMI logos next to their mail, for the whole instance.
 export type SenderLogosPolicy = 'off' | 'on';

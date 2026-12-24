@@ -19,6 +19,7 @@ interface InstanceSettings {
   remoteImages: 'block' | 'allow';
   senderLogos: 'off' | 'on';
   tracking: 'off' | 'on';
+  autoDomains: 'off' | 'on';
   appUrl: string | null;
   logoUrl: string | null;
   faviconUrl: string | null;
@@ -138,6 +139,15 @@ function GeneralSettings() {
           <Select value={s.tracking} onChange={(e) => set('tracking', e.target.value as InstanceSettings['tracking'])}>
             <option value="off">Off</option>
             <option value="on">Track all sent mail</option>
+          </Select>
+        </Field>
+        <Field
+          label="New domains in Cloudflare"
+          hint="When on, checked every hour in every account the Cloudflare token reaches. A domain whose mail goes to another provider or whose catch-all sends it elsewhere, or that you removed here, is left for you to add."
+        >
+          <Select value={s.autoDomains} onChange={(e) => set('autoDomains', e.target.value as InstanceSettings['autoDomains'])}>
+            <option value="off">Leave them for me to add</option>
+            <option value="on">Set them up automatically</option>
           </Select>
         </Field>
       </div>

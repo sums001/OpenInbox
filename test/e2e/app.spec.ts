@@ -70,6 +70,9 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await page.locator('#key').fill(encryptionKey());
   await shot(page, 'setup-admin');
   await page.getByRole('button', { name: 'Create and set up' }).click();
+  // The other domains the token reaches are set up only when asked.
+  await expect(page.getByRole('button', { name: 'Set up my other domains' })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Skip for now' }).click();
   await expect(page.getByText("You're all set")).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Open the dashboard' }).click();
   await expect(page.getByText('Mail traffic')).toBeVisible();

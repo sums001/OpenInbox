@@ -71,7 +71,7 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 ## Features
 
 **Mail**
-- Receive on any domain in your Cloudflare account. Email Routing is set up for you. Domains in your other Cloudflare accounts work too, through a small relay Worker.
+- Receive on every domain in your Cloudflare accounts. Email Routing is set up for you, for all of them at once if you like, and new domains can be picked up every hour. Domains in another account than the Worker's work through a small relay Worker.
 - Send through Resend, Brevo, Mailjet, Cloudflare Email Sending or any SMTP server. When one provider hits its free limit, mail falls back to another.
 - Optionally, mail your other apps send through Resend (over its SMTP or API) counts toward its limit, and shows in Sent when it comes from an address with a mailbox.
 - Threads, All Mail, search (`from:` `has:attachment` `before:`), labels, filters, snooze, scheduled and undo send.
@@ -158,7 +158,9 @@ Everything runs inside your own Cloudflare account. There is no OpenInbox server
 > [!IMPORTANT]
 > Connecting the token creates your **recovery key** and shows it **once**. Save it in a password manager. You paste it to finish setup, and it is the only way back into the owner account if you lose your password.
 
-**3. Follow the setup page.** It checks the token's permissions, creates your admin account and connects your domain.
+**3. Follow the setup page.** It checks the token's permissions, creates your admin account and connects your domain. Then it offers to set up every other domain the token reaches, and to open the app on `mail.` of your first domain.
+
+A domain whose mail goes somewhere else is left for you to add, since taking it over would cut that mail off: its MX records point to another provider, or its catch-all forwards mail (to Gmail, say) or hands it to another Worker. When you add one like that by hand, its mail to any address keeps arriving, in your mailbox, until you create others. To pick up domains you add to Cloudflare later, turn on **Admin → Settings → New domains in Cloudflare**, which checks every hour. It is off by default.
 
 **4. Connect a sending provider** in **Admin → Integrations**.
 
