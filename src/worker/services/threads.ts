@@ -212,14 +212,17 @@ async function viewPage<T extends Pick<ThreadRow, 'id' | 'last_message_at' | 'la
       limit + 1,
     );
   } else if (p.view === 'scheduled') {
-    const ids = await all<{ thread_id: number }>(
+    // A subquery, not a bound list of ids: D1 allows at most 100 bound parameters per query.
+    rows = await all<T>(
       db,
-      `SELECT DISTINCT thread_id FROM messages WHERE status = 'scheduled' AND mailbox_id IN (${placeholders(p.mailboxIds.length)}) LIMIT 200`,
+      `SELECT ${columns} FROM threads WHERE id IN (
+         SELECT DISTINCT thread_id FROM messages WHERE status = 'scheduled' AND mailbox_id IN (${placeholders(p.mailboxIds.length)}) LIMIT 200
+       ) ${cursor ? 'AND (last_message_at < ? OR (last_message_at = ? AND id < ?))' : ''}
+       ORDER BY last_message_at DESC, id DESC LIMIT ?`,
       ...p.mailboxIds,
+      ...(cursor ? [cursor.t, cursor.t, cursor.id] : []),
+      limit + 1,
     );
-    rows = ids.length
-      ? await all<T>(db, `SELECT ${columns} FROM threads WHERE id IN (${placeholders(ids.length)}) ORDER BY last_message_at DESC`, ...ids.map((i) => i.thread_id))
-      : [];
   } else {
     const { where, sort } = p.view === 'assigned' ? { where: "assigned_to = ? AND folder != 'trash'", sort: 'last_message_at' } : viewSql(p.view);
     // One indexed subquery per mailbox, merged: each reads at most one page.
