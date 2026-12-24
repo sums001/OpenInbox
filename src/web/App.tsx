@@ -1,6 +1,7 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import { useSession } from './lib/session';
+import { syncPushSubscription } from './lib/push';
 import { errorText } from './lib/api';
 import { PageSpinner } from './components/ui/misc';
 import { Button } from './components/ui/button';
@@ -18,6 +19,25 @@ const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
 
 export function App() {
   const { data: session, isLoading, error, refetch } = useSession();
+
+  useEffect(() => {
+    const favicon = session?.faviconUrl;
+    let link = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
+    if (favicon) {
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = 'icon';
+        document.head.appendChild(link);
+      }
+      // A custom favicon may be PNG or ICO: let the browser detect the type.
+      link.removeAttribute('type');
+      link.href = favicon;
+    } else if (link && link.getAttribute('href') !== '/favicon.svg') {
+      link.type = 'image/svg+xml';
+      link.href = '/favicon.svg';
+    }
+  }, [session?.faviconUrl]);
+
   if (isLoading) return <PageSpinner />;
   if (!session) {
     return (
@@ -50,6 +70,7 @@ export function App() {
   const startPage = isAdmin && user.preferences?.startPage !== 'mail' ? '/admin' : '/mail';
   return (
     <Suspense fallback={<PageSpinner />}>
+      <PushSync />
       <Routes>
         <Route element={<AppShell />}>
           <Route path="/mail/*" element={<MailPage />} />
@@ -61,4 +82,12 @@ export function App() {
       </Routes>
     </Suspense>
   );
+}
+
+// Once signed in: tells the server about this browser's push subscription if it changed.
+function PushSync() {
+  useEffect(() => {
+    syncPushSubscription().catch(() => undefined);
+  }, []);
+  return null;
 }
