@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import { EditorContent, Node, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Placeholder } from '@tiptap/extension-placeholder';
+import { Plugin, TextSelection } from '@tiptap/pm/state';
 import {
   Bold,
   CalendarClock,
@@ -98,17 +99,24 @@ export function withSignature(html: string, signature: string): string {
     block.innerHTML = `<p>-- </p>${cleanSignature(signature)}`;
     // Above quoted history, like most clients.
     t.content.insertBefore(block, [...t.content.children].find(startsQuote) ?? null);
+    // Always leave a paragraph above it to write in. Without one, a new message is only the
+    // signature block, and the first key typed replaced the whole block.
+    if (!block.previousElementSibling) t.content.insertBefore(document.createElement('p'), block);
   }
   return t.innerHTML;
 }
 
 // The signature as one block that keeps its own HTML. The editor's schema has no tables, images
 // or inline styles, so parsing a designed signature into it would flatten it (#11). The block
-// can be deleted but not edited in place; it is cleaned again whenever it is rendered.
+// can be deleted but not edited in place; it is cleaned again whenever it is rendered. It is not
+// selectable: a selected atom is replaced by the next key typed, so a click on it used to make the
+// signature vanish as soon as you started writing.
 const SignatureBlock = Node.create({
   name: 'signature',
   group: 'block',
   atom: true,
+  selectable: false,
+  draggable: false,
   addAttributes() {
     return { html: { default: '', parseHTML: (el) => el.innerHTML, rendered: false } };
   },
@@ -120,6 +128,38 @@ const SignatureBlock = Node.create({
     dom.setAttribute(SIGNATURE_MARK, '1');
     dom.innerHTML = cleanSignature(node.attrs.html as string);
     return dom;
+  },
+  // A click on the signature, or on the empty space under it, writes above it: the cursor goes to
+  // the end of the text before the signature. (Under it there's only an empty line the editor adds;
+  // text typed there would end up after the signature.)
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        props: {
+          handleClick(view, pos) {
+            const { doc } = view.state;
+            let sigStart = -1;
+            let sigEnd = -1;
+            doc.forEach((child, offset) => {
+              if (child.type.name === 'signature') {
+                sigStart = offset;
+                sigEnd = offset + child.nodeSize;
+              }
+            });
+            if (sigStart <= 0 || pos < sigStart) return false;
+            let onlyEmptyAfter = true;
+            doc.nodesBetween(sigEnd, doc.content.size, (child) => {
+              if (child.isBlock && child.textContent.trim()) onlyEmptyAfter = false;
+              return false;
+            });
+            if (pos >= sigEnd && !onlyEmptyAfter) return false;
+            view.dispatch(view.state.tr.setSelection(TextSelection.near(doc.resolve(sigStart), -1)));
+            view.focus();
+            return true;
+          },
+        },
+      }),
+    ];
   },
 });
 

@@ -1,11 +1,13 @@
 // Instance settings in the key/value `settings` table, with a short per-isolate cache so hot paths
 // (every API request, every inbound message) don't re-read them.
-import { DEFAULT_SETTINGS, type AutoDomainsPolicy, type RemoteImagesPolicy, type SenderLogosPolicy, type SpamPolicy } from '../../shared/constants';
+import { DEFAULT_SETTINGS, type AutoDomainsPolicy, type RemoteImagesPolicy, type SenderLogosPolicy, type SpamPolicy, type TrackingPolicy } from '../../shared/constants';
 import { all, run } from './db';
 
 export interface AppSettings {
   setupCompletedAt: number | null;
   instanceName: string;
+  logoUrl: string | null;
+  faviconUrl: string | null;
   appUrl: string | null;
   cfAccountId: string | null;
   cfAccountName: string | null;
@@ -21,6 +23,7 @@ export interface AppSettings {
   spamPolicy: SpamPolicy;
   remoteImages: RemoteImagesPolicy;
   senderLogos: SenderLogosPolicy;
+  tracking: TrackingPolicy;
   autoDomains: AutoDomainsPolicy;
   keyCheck: string | null; // a known value encrypted at setup, to detect a changed ENCRYPTION_KEY
   keyGeneratedAt: number | null; // set when setup generated ENCRYPTION_KEY instead of the deployer
@@ -29,6 +32,8 @@ export interface AppSettings {
 const KEYS: Record<keyof AppSettings, string> = {
   setupCompletedAt: 'setup.completed_at',
   instanceName: 'instance.name',
+  logoUrl: 'instance.logo_url',
+  faviconUrl: 'instance.favicon_url',
   appUrl: 'app.url',
   cfAccountId: 'cf.account_id',
   cfAccountName: 'cf.account_name',
@@ -44,6 +49,7 @@ const KEYS: Record<keyof AppSettings, string> = {
   spamPolicy: 'mail.spam_policy',
   remoteImages: 'mail.remote_images',
   senderLogos: 'mail.sender_logos',
+  tracking: 'mail.tracking',
   autoDomains: 'domains.auto',
   keyCheck: 'crypto.key_check',
   keyGeneratedAt: 'crypto.key_generated_at',
@@ -54,6 +60,8 @@ const NUMERIC = new Set<keyof AppSettings>(['setupCompletedAt', 'keyGeneratedAt'
 const DEFAULTS: AppSettings = {
   setupCompletedAt: null,
   instanceName: 'OpenInbox',
+  logoUrl: null,
+  faviconUrl: null,
   appUrl: null,
   cfAccountId: null,
   cfAccountName: null,
@@ -69,6 +77,7 @@ const DEFAULTS: AppSettings = {
   spamPolicy: DEFAULT_SETTINGS.spamPolicy,
   remoteImages: DEFAULT_SETTINGS.remoteImages,
   senderLogos: DEFAULT_SETTINGS.senderLogos,
+  tracking: DEFAULT_SETTINGS.tracking,
   autoDomains: DEFAULT_SETTINGS.autoDomains,
   keyCheck: null,
   keyGeneratedAt: null,

@@ -1,11 +1,13 @@
 // Automatic domains: every zone the Cloudflare token can reach, in any of the person's accounts, is
-// added and set up without anyone picking it (Admin → Settings turns this off). Cloudflare's free
+// added and set up without anyone picking it: once at setup, while the person watches, and then
+// every hour only if an admin turns that on (Admin → Settings, off by default). Cloudflare's free
 // plan allows 50 subrequests and 50 D1 queries per invocation, so the work comes in small pieces:
 // addNewZones adds a few zones per call, and the cron finishes their setup a few steps a minute.
 // The browser runs the same steps faster while someone is watching.
 //
 // A zone is left alone when taking it over would cut off mail it already gets (its MX records
-// point to another provider), when the token can't manage it, and once an admin removed it.
+// point to another provider, or its catch-all forwards or hands mail to another Worker), when the
+// token can't manage it, and once an admin removed it. Adding such a zone by hand is the admin's call.
 import type { Env } from '../env';
 import type { AppSettings } from '../db/settings';
 import { rawSetting, setRawSetting } from '../db/settings';
@@ -15,17 +17,20 @@ import { listZones } from '../cloudflare/token';
 import { listAccounts } from '../cloudflare/workers';
 import { parseJson } from '../lib/json';
 import { logError } from '../lib/log';
+import { catchAllTargetsWorker, getCatchAll } from '../cloudflare/email-routing';
 import { createDomain, requireCf, runDomainStep } from './domains';
+import { relayWorkerName } from './relay';
 
 const SKIPPED_KEY = 'domains.auto_skipped';
-const ZONES_PER_CALL = 8;
+// Two Cloudflare requests each (MX records and catch-all), inside the 50 subrequests per invocation.
+const ZONES_PER_CALL = 6;
 const STEPS_PER_TICK = 3;
 const CF_MX = /\.mx\.cloudflare\.net\.?$/i;
 
 export interface SkippedZone {
   zoneId: string;
   name: string;
-  reason: 'mx_elsewhere' | 'no_access' | 'removed';
+  reason: 'mx_elsewhere' | 'catch_all_elsewhere' | 'no_access' | 'removed';
   detail: string;
   at: number;
 }
@@ -90,6 +95,21 @@ export async function addNewZones(env: Env, settings: AppSettings): Promise<Auto
       continue;
     }
     const relayed = relayedZone(settings, z);
+    let rule: Awaited<ReturnType<typeof getCatchAll>>;
+    try {
+      rule = await getCatchAll(cf, z.id);
+    } catch (e) {
+      if (!(e instanceof CfError && e.isAuth)) throw e;
+      skipped.push({ zoneId: z.id, name: z.name, reason: 'no_access', detail: "The Cloudflare token can't manage this domain's Email Routing.", at: now });
+      continue;
+    }
+    const ours = [settings.cfWorkerName, relayWorkerName(settings)].some((w) => w && catchAllTargetsWorker(rule, w));
+    const elsewhere = rule?.enabled && !ours ? rule.actions.find((a) => a.type !== 'drop') : undefined;
+    if (elsewhere) {
+      const where = elsewhere.value?.length ? elsewhere.value.join(', ') : `a ${elsewhere.type} rule`;
+      skipped.push({ zoneId: z.id, name: z.name, reason: 'catch_all_elsewhere', detail: `Its catch-all sends all its mail to ${where}. Add it by hand to move that mail here.`, at: now });
+      continue;
+    }
     const d = await createDomain(env.DB, z, false, relayed ? z.account.id : null);
     added.push({ id: d.id, name: d.name, relayed });
   }

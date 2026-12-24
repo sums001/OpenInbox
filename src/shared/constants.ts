@@ -30,7 +30,10 @@ export const DEFAULT_SETTINGS = {
   spamPolicy: 'spam' as SpamPolicy,
   remoteImages: 'block' as RemoteImagesPolicy,
   senderLogos: 'off' as SenderLogosPolicy,
-  autoDomains: 'on' as AutoDomainsPolicy,
+  tracking: 'off' as TrackingPolicy,
+  // Off by default: a zone added to any account the token reaches shouldn't get Email Routing and
+  // DNS changes unless the admin asked for that.
+  autoDomains: 'off' as AutoDomainsPolicy,
 };
 
 export type SpamPolicy = 'spam' | 'reject' | 'off';
@@ -39,6 +42,8 @@ export type AutoDomainsPolicy = 'on' | 'off';
 export type RemoteImagesPolicy = 'block' | 'allow';
 // Senders' BIMI logos next to their mail, for the whole instance.
 export type SenderLogosPolicy = 'off' | 'on';
+// Open and click tracking of all mail people send, for the whole instance.
+export type TrackingPolicy = 'off' | 'on';
 
 export const PROVIDER_TYPES = ['resend', 'brevo', 'mailjet', 'cloudflare', 'smtp'] as const;
 export type ProviderType = (typeof PROVIDER_TYPES)[number];
@@ -112,6 +117,13 @@ export type LabelColor = (typeof LABEL_COLORS)[number];
 export const ROLES = ['owner', 'admin', 'member'] as const;
 export type Role = (typeof ROLES)[number];
 
+// Inbox API key scopes: read mail, send mail, change threads (read state, folders, labels).
+export const API_SCOPES = ['read', 'send', 'modify'] as const;
+// 'admin' (the admin API at /api/v1/admin) is not in the list above: only an admin can give it,
+// and only to a phone, when allowing it to connect. A key made by hand never has it.
+export type ApiScope = (typeof API_SCOPES)[number] | 'admin';
+export const API_KEY_PREFIX = 'oik_';
+
 // Cloudflare API token permissions OpenInbox needs. `id` is the permission group ID (from the
 // List permission groups API). `dash` is the short key the dashboard's pre-filled user token link
 // takes; it silently drops keys it doesn't know, and differs from `key` for Email Routing.
@@ -131,12 +143,25 @@ export const TOKEN_PERMISSIONS = [
   { key: 'workers_r2', dash: 'workers_r2', id: 'bf7481a1826f439697cb59a20b22293e', type: 'edit', scope: 'Account', name: 'Workers R2 Storage', access: 'Edit', why: 'Create the attachments bucket (optional feature)', optional: true },
 ] as const;
 
-// The dashboard's create-token form for a user token, pre-filled with every permission on all
-// accounts and all zones, so domains in each of the person's Cloudflare accounts can be added
-// (those outside the Worker's account through a relay, services/relay.ts).
-export const USER_TOKENS_URL = 'https://dash.cloudflare.com/profile/api-tokens';
+// The dashboard's create-token form, pre-filled. Only account-owned token links accept permission
+// group IDs (user token links take short keys only), so this makes an account token; ":account"
+// lets the dashboard pick the account. Account tokens also keep working if the person leaves it.
+// This is the default: most installs use one account, and many people are also members of
+// accounts that aren't theirs (an employer's, a client's), which an all-accounts token could change.
+export const ACCOUNT_TOKENS_URL = 'https://dash.cloudflare.com/?to=/:account/api-tokens';
 
 export function tokenTemplateUrl(): string {
+  const keys = TOKEN_PERMISSIONS.map(({ id, type }) => ({ key: id, type }));
+  const params = new URLSearchParams({ permissionGroupKeys: JSON.stringify(keys), name: 'OpenInbox' });
+  return `${ACCOUNT_TOKENS_URL}&${params}`;
+}
+
+// Opt-in, for domains in more than one Cloudflare account: a user token pre-filled with every
+// permission on all accounts and all zones, so domains outside the Worker's account can be added
+// through a relay (services/relay.ts). The user token form takes the short `dash` keys.
+export const USER_TOKENS_URL = 'https://dash.cloudflare.com/profile/api-tokens';
+
+export function allAccountsTokenUrl(): string {
   const keys = TOKEN_PERMISSIONS.map(({ dash, type }) => ({ key: dash, type }));
   const params = new URLSearchParams({ permissionGroupKeys: JSON.stringify(keys), name: 'OpenInbox', accountId: '*', zoneId: 'all' });
   return `${USER_TOKENS_URL}?${params}`;

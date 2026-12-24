@@ -1,6 +1,6 @@
 // Automatic domains: after setup, every zone the token reaches, in any account, is added and set up
-// without anyone picking it, keeping the mail a zone already received and leaving alone the zones
-// whose mail goes elsewhere.
+// without anyone picking it, leaving alone the zones whose mail goes elsewhere (their MX or their
+// catch-all) for an admin to add by hand.
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import worker from '../../src/worker/index';
@@ -37,18 +37,25 @@ describe('automatic domains', () => {
 
   const domains = async () => (await admin.get('/api/admin/domains')) as { id: number; name: string; status: string; relayed: boolean; catchAllMailboxId: number | null; setup: { done: boolean } }[];
 
-  it('adds every zone the token reaches and sets them up, keeping mail that went somewhere before', async () => {
+  it('adds every zone the token reaches and sets them up, leaving alone mail that goes somewhere else', async () => {
     const r = await admin.post('/api/admin/domains/auto');
-    expect(r.added.map((a: { name: string; relayed: boolean }) => [a.name, a.relayed]).sort()).toEqual([
-      ['forwarded.test', false],
-      ['shop.test', true],
+    expect(r.added.map((a: { name: string; relayed: boolean }) => [a.name, a.relayed])).toEqual([['shop.test', true]]);
+    // workspace.dev's mail goes to Google and forwarded.test's catch-all to Gmail: taking them over
+    // would cut that off. waiting.test isn't active.
+    expect(r.skipped.map((s: { name: string; reason: string }) => [s.name, s.reason]).sort()).toEqual([
+      ['forwarded.test', 'catch_all_elsewhere'],
+      ['workspace.dev', 'mx_elsewhere'],
     ]);
-    // workspace.dev's mail goes to Google: taking it over would cut that off. waiting.test isn't active.
-    expect(r.skipped.map((s: { name: string; reason: string }) => [s.name, s.reason])).toEqual([['workspace.dev', 'mx_elsewhere']]);
+    expect(r.skipped.find((s: { name: string }) => s.name === 'forwarded.test').detail).toContain('me@gmail.test');
+    expect(fake.state.catchAll.zone_forwarded.actions).toEqual([{ type: 'forward', value: ['me@gmail.test'] }]);
     expect(r.remaining).toBe(0);
     // Asking again adds nothing more, and keeps the list of what was left out.
     expect((await admin.post('/api/admin/domains/auto')).added).toEqual([]);
-    expect((await admin.get('/api/admin/domains/auto')).skipped.map((s: { name: string }) => s.name)).toEqual(['workspace.dev']);
+    expect((await admin.get('/api/admin/domains/auto')).skipped.map((s: { name: string }) => s.name).sort()).toEqual(['forwarded.test', 'workspace.dev']);
+
+    // An admin adds forwarded.test by hand: its mail to any address keeps arriving, now in the
+    // owner's mailbox, instead of bouncing.
+    await admin.post('/api/admin/domains', { zoneId: 'zone_forwarded' });
 
     // The cron finishes their setup a few steps a minute, skipping its busy minutes.
     for (let m = 1; m < 12 && (await domains()).some((d) => !d.setup.done); m++) await cron(m);
@@ -64,24 +71,30 @@ describe('automatic domains', () => {
     expect(Object.fromEntries(all.map((d) => [d.name, d.catchAllMailboxId]))).toEqual({ 'example.com': null, 'forwarded.test': owner, 'shop.test': null });
   });
 
-  it('checks for new zones every hour, when turned on, and never brings back a removed domain', async () => {
+  it('checks for new zones every hour only when turned on, and never brings back a removed domain', async () => {
+    // Off by default.
+    expect((await admin.get('/api/admin/settings')).autoDomains).toBe('off');
     await cron(33);
-    expect((await domains()).map((d) => d.name).sort()).toEqual(['example.com', 'forwarded.test', 'shop.test']);
-    const forwarded = (await domains()).find((d) => d.name === 'forwarded.test')!;
-    await admin.del(`/api/admin/domains/${forwarded.id}`);
-    fake.state.zones.push({ id: 'zone_later', name: 'later.test', status: 'active' });
-
-    await admin.patch('/api/admin/settings', { autoDomains: 'off' });
-    await cron(33);
-    expect((await domains()).map((d) => d.name).sort()).toEqual(['example.com', 'shop.test']);
+    expect((await domains()).map((d) => d.name)).toEqual(['example.com']);
 
     await admin.patch('/api/admin/settings', { autoDomains: 'on' });
     await cron(33);
-    expect((await domains()).map((d) => d.name).sort()).toEqual(['example.com', 'later.test', 'shop.test']);
-    expect((await admin.get('/api/admin/domains/auto')).skipped.map((s: { name: string; reason: string }) => [s.name, s.reason])).toEqual([
+    expect((await domains()).map((d) => d.name).sort()).toEqual(['example.com', 'shop.test']);
+    const shop = (await domains()).find((d) => d.name === 'shop.test')!;
+    await admin.del(`/api/admin/domains/${shop.id}`);
+    fake.state.zones.push({ id: 'zone_later', name: 'later.test', status: 'active' });
+    await cron(33);
+    expect((await domains()).map((d) => d.name).sort()).toEqual(['example.com', 'later.test']);
+    expect((await admin.get('/api/admin/domains/auto')).skipped.map((s: { name: string; reason: string }) => [s.name, s.reason]).sort()).toEqual([
+      ['forwarded.test', 'catch_all_elsewhere'],
+      ['shop.test', 'removed'],
       ['workspace.dev', 'mx_elsewhere'],
-      ['forwarded.test', 'removed'],
     ]);
+
+    await admin.patch('/api/admin/settings', { autoDomains: 'off' });
+    fake.state.zones.push({ id: 'zone_later2', name: 'later2.test', status: 'active' });
+    await cron(33);
+    expect((await domains()).map((d) => d.name).sort()).toEqual(['example.com', 'later.test']);
   });
 
   it('shows every account the token reaches', async () => {

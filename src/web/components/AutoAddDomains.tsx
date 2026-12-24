@@ -18,7 +18,7 @@ interface Row {
 interface Skipped {
   zoneId: string;
   name: string;
-  reason: 'mx_elsewhere' | 'no_access' | 'removed';
+  reason: 'mx_elsewhere' | 'catch_all_elsewhere' | 'no_access' | 'removed';
   detail: string;
 }
 

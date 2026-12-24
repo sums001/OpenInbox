@@ -70,6 +70,9 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await page.locator('#key').fill(encryptionKey());
   await shot(page, 'setup-admin');
   await page.getByRole('button', { name: 'Create and set up' }).click();
+  // The other domains the token reaches are set up only when asked.
+  await expect(page.getByRole('button', { name: 'Set up my other domains' })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Skip for now' }).click();
   await expect(page.getByText("You're all set")).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Open the dashboard' }).click();
   await expect(page.getByText('Mail traffic')).toBeVisible();
@@ -126,6 +129,21 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Saved')).toBeVisible();
 
+  // Typing in a new message keeps the signature: clicking the body or the signature itself used to
+  // select the signature block, and the first key typed replaced it (it was never sent).
+  for (const target of ['.ProseMirror', '.ProseMirror div[data-oi-signature] td']) {
+    await page.goto('/mail/all/inbox');
+    await page.getByRole('button', { name: /Compose/ }).first().click();
+    await expect(page.locator('.ProseMirror table img[alt="Acme logo"]')).toBeVisible();
+    await page.locator(target).last().click();
+    await page.keyboard.type('Typed above the signature');
+    await expect(page.locator('.ProseMirror table img[alt="Acme logo"]')).toBeVisible();
+    const order = await page.locator('.ProseMirror').innerHTML();
+    expect(order.indexOf('Typed above the signature')).toBeGreaterThan(-1);
+    expect(order.indexOf('Typed above the signature')).toBeLessThan(order.indexOf('data-oi-signature'));
+    await page.getByRole('button', { name: 'Discard draft' }).first().click();
+  }
+
   // 4. Receive mail, read it, reply.
   expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'admin@example.com', subject: 'Q4 planning agenda', body: 'Can we meet Thursday about the budget?', id: 'q4-1@acme.test' }), 'maya@acme.test', 'admin@example.com')).toBe(200);
   expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'bob@example.com', subject: 'For Bob only', body: 'Private note for Bob.', id: 'bob-1@acme.test' }), 'maya@acme.test', 'bob@example.com')).toBe(200);
@@ -153,6 +171,10 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   expect(sent.html).toMatch(/<span style="color: rgb\(102, 119, 136\); font-style: italic;?">Founder<\/span>/);
   expect(sent.html.indexOf('Thursday works')).toBeLessThan(sent.html.indexOf('data-oi-signature'));
   expect(sent.html.indexOf('data-oi-signature')).toBeLessThan(sent.html.indexOf('<blockquote'));
+  // The Sent list says what became of it: sent, with no delivery report yet.
+  await page.goto('/mail/all/sent');
+  await expect(page.locator('li').filter({ hasText: 'Q4 planning agenda' }).getByText('Sent', { exact: true })).toBeVisible();
+  await page.getByText('Q4 planning agenda').click();
 
   // 5. The recipient replies (SES replaced our Message-ID; References still carries it).
   await deliver(
@@ -177,10 +199,58 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await expect(page.getByText('Results for “booked”')).toBeVisible();
   await expect(page.locator('li').filter({ hasText: 'Q4 planning agenda' })).toHaveCount(1);
   await page.goto('/mail/all/inbox');
+
+  // 7. Keyboard and screen readers: real focus on named rows, reading starts at the subject,
+  // focus comes back to the row, and results are spoken.
+  const spoken = page.locator('[aria-live="polite"]');
+  const q4 = page.getByRole('option', { name: /Q4 planning agenda.*3 messages/ });
+  await expect(q4).toBeVisible();
+  await expect(page.getByRole('option').first()).not.toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(page.getByRole('option').first()).toBeFocused();
+  await q4.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { level: 1, name: 'Q4 planning agenda' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', { name: /^Message 1 of 3, Maya Chen/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('article', { name: /^Message 1 of 3, Maya Chen/ })).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(page.getByRole('article', { name: /^Message 3 of 3/ })).toBeFocused();
+  // n / p move between messages too (j / k change conversation, as in Gmail).
+  await page.keyboard.press('p');
+  await expect(page.locator('[data-message-index="1"]')).toBeFocused();
+  await page.keyboard.press('n');
+  await expect(page.getByRole('article', { name: /^Message 3 of 3/ })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(spoken).toHaveText('No more messages');
+  await page.keyboard.press('u');
+  await expect(q4).toBeFocused();
+  await page.keyboard.press('x');
+  await expect(spoken).toHaveText('1 conversation selected');
+  await expect(q4).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Escape');
+  await expect(spoken).toHaveText('Selection cleared');
   await page.goto('/admin');
   await expect(page.getByText('Mail traffic')).toBeVisible();
 
-  // 7. Bob signs in: forced password change, only his inbox, no admin.
+  // Start page preference: admins can choose to land on Mail instead of Admin.
+  await page.goto('/settings/profile');
+  await expect(page.getByText('Currently opens on Admin (/admin)')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Admin', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Mail', exact: true }).click();
+  await expect(page.getByText('Currently opens on Mail (/mail/all/inbox)')).toBeVisible();
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/mail\/all\/inbox$/);
+  await expect(page.getByText('Q4 planning agenda')).toBeVisible();
+  await page.goto('/settings/profile');
+  await page.getByRole('button', { name: 'Admin', exact: true }).click();
+  await expect(page.getByText('Currently opens on Admin (/admin)')).toBeVisible();
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/admin/);
+  await expect(page.getByText('Mail traffic')).toBeVisible();
+
+  // 8. Bob signs in: forced password change, only his inbox, no admin.
   const bobCtx = await browser.newContext();
   const bob = await bobCtx.newPage();
   await bob.goto(`${APP}/login`);
@@ -198,7 +268,7 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   expect(adminApi.status()).toBe(403);
   await bobCtx.close();
 
-  // 8. Select all conversations: more than one page, archived in batches on the server.
+  // 9. Select all conversations: more than one page, archived in batches on the server.
   for (let i = 0; i < 55; i++) {
     expect(await deliver(mail({ from: 'News <news@acme.test>', to: 'admin@example.com', subject: `Weekly digest ${i}`, body: 'This week.', id: `digest-${i}@acme.test` }), 'news@acme.test', 'admin@example.com')).toBe(200);
   }

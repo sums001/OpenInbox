@@ -123,7 +123,15 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
   // provider that has no domain API (Cloudflare, SMTP) is connected.
   const sending = providers.flatMap((p) => p.domains.filter((x) => x.domainId === d.id));
   const noDomainApi = providers.some((p) => !PROVIDER_INFO[p.type].hasDomainApi);
-  const sendState = sending.some((x) => x.status === 'verified') ? 'ok' : sending.some((x) => x.status === 'pending') ? 'pending' : noDomainApi ? 'ok' : 'off';
+  const sendState = sending.some((x) => x.status === 'verified')
+    ? 'ok'
+    : sending.some((x) => x.status === 'pending')
+      ? 'pending'
+      : noDomainApi
+        ? 'ok'
+        : sending.some((x) => x.status === 'failed')
+          ? 'failed'
+          : 'off';
   const issues = health?.items.filter((h) => h.status !== 'ok') ?? [];
   const errors = issues.filter((h) => h.status === 'error');
   const tone = d.status === 'error' || errors.length ? 'danger' : !d.setup.done || d.status === 'pending' || issues.length ? 'warning' : d.status === 'active' ? 'success' : 'neutral';
@@ -140,8 +148,18 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
             <Status icon={d.status === 'active' ? <CircleCheck className="text-success" /> : d.status === 'error' ? <CircleX className="text-danger" /> : <CircleDashed className="text-warning" />}>
               {d.status === 'active' ? 'Receiving mail' : d.status === 'error' ? 'Not receiving' : d.status === 'disabled' ? 'Disabled' : 'Receiving pending'}
             </Status>
-            <Status icon={sendState === 'ok' ? <CircleCheck className="text-success" /> : sendState === 'pending' ? <CircleDashed className="text-warning" /> : <CircleX className="text-faint" />}>
-              {sendState === 'ok' ? 'Sending' : sendState === 'pending' ? 'Sending pending' : 'Not sending'}
+            <Status
+              icon={
+                sendState === 'ok' ? (
+                  <CircleCheck className="text-success" />
+                ) : sendState === 'pending' ? (
+                  <CircleDashed className="text-warning" />
+                ) : (
+                  <CircleX className={sendState === 'failed' ? 'text-danger' : 'text-faint'} />
+                )
+              }
+            >
+              {sendState === 'ok' ? 'Sending' : sendState === 'pending' ? 'Sending pending' : sendState === 'failed' ? "Can't send" : 'Not sending'}
             </Status>
             {d.relayed && (
               <span title="This domain is in another Cloudflare account. Its mail reaches OpenInbox through the relay Worker there.">
@@ -158,6 +176,16 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
               {d.healthCheckedAt ? ` · checked ${timeAgo(d.healthCheckedAt)}` : ''}
             </span>
           </div>
+          {/* What's wrong, without opening the DNS records: e.g. a provider refusing the domain. */}
+          {errors.length > 0 && (
+            <div className="mt-1.5 space-y-0.5 text-[12.5px] text-danger">
+              {errors.map((h) => (
+                <div key={h.key}>
+                  {h.label}: {h.detail}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-1.5">
           <Button size="xs" icon={<ListChecks />} onClick={() => setShowHealth((s) => !s)} className={cn(showHealth && 'bg-surface-2')}>
