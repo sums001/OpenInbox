@@ -26,6 +26,10 @@ export interface ProviderRow {
   monthly_limit: number | null;
   webhook_secret: string | null;
   webhook_id: string | null;
+  sent_by_others: number;
+  webhook_version: number;
+  others_day: string | null;
+  others_stored: number;
   created_at: number;
 }
 

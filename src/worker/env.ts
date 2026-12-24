@@ -9,6 +9,8 @@ export interface Env {
   CF_API_TOKEN?: string;
   CF_API_BASE?: string;
   RESEND_API_BASE?: string;
+  // Expo's push service, for new-mail alerts on phones (services/device-push.ts).
+  EXPO_PUSH_BASE?: string;
   BREVO_API_BASE?: string;
   MAILJET_API_BASE?: string;
   GITHUB_API_BASE?: string;

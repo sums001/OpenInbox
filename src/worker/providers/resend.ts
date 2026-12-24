@@ -16,9 +16,10 @@ import {
   type WebhookSetup,
 } from './types';
 
-// email.sent also reports mail other apps send through the account (issue #17). Changing this
-// list needs a new WEBHOOK_VERSION (services/providers.ts), so existing webhooks are registered again.
-export const RESEND_WEBHOOK_EVENTS = ['email.sent', 'email.delivered', 'email.bounced', 'email.complained', 'email.delivery_delayed', 'email.failed'];
+const RESEND_WEBHOOK_EVENTS = ['email.delivered', 'email.bounced', 'email.complained', 'email.delivery_delayed', 'email.failed'];
+// Also reports mail other apps send through the account (issue #17), only while the provider's
+// "Mail other apps send" switch is on.
+const SENT_EVENT = 'email.sent';
 
 export interface ResendConfig {
   apiKey: string;
@@ -143,9 +144,10 @@ export class ResendAdapter implements ProviderAdapter {
     return { providerMessageId: r.id ?? null };
   }
 
-  async setupWebhook(url: string): Promise<WebhookSetup | null> {
+  async setupWebhook(url: string, opts?: { sentByOthers?: boolean }): Promise<WebhookSetup | null> {
     try {
-      const r = await this.call<{ id: string; signing_secret?: string; secret?: string }>('POST', '/webhooks', { endpoint: url, events: RESEND_WEBHOOK_EVENTS });
+      const events = opts?.sentByOthers ? [SENT_EVENT, ...RESEND_WEBHOOK_EVENTS] : RESEND_WEBHOOK_EVENTS;
+      const r = await this.call<{ id: string; signing_secret?: string; secret?: string }>('POST', '/webhooks', { endpoint: url, events });
       return { id: r.id, secret: r.signing_secret ?? r.secret };
     } catch {
       return null;

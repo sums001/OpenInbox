@@ -16,6 +16,12 @@ CREATE TABLE provider_sent (
 );
 CREATE INDEX provider_sent_due ON provider_sent (noted_at);
 
--- The event list a provider's webhook was registered with, so webhooks registered before
--- email.sent was added are registered again.
+-- Off by default: an admin turns it on per provider (Admin > Integrations), since another app's
+-- traffic then costs D1 writes. webhook_version is the event list the webhook was registered with
+-- (1: with email.sent), so the cron registers it again when the switch changes.
+ALTER TABLE providers ADD COLUMN sent_by_others INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE providers ADD COLUMN webhook_version INTEGER NOT NULL DEFAULT 0;
+-- How many messages from other apps were stored with their content on others_day (UTC), for the
+-- daily cap: past it they are only counted.
+ALTER TABLE providers ADD COLUMN others_day TEXT;
+ALTER TABLE providers ADD COLUMN others_stored INTEGER NOT NULL DEFAULT 0;

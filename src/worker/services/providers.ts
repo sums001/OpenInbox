@@ -13,6 +13,8 @@ import { ProviderError, type DomainSetup } from '../providers/types';
 import { cfFromEnv } from '../cloudflare/client';
 import { applyRecords, type AppliedRecord } from '../cloudflare/dns';
 import { allQuotaUse } from './quota';
+import { OTHERS_STORED_PER_DAY } from './provider-sent';
+import { dayKey } from '../lib/time';
 import { logError } from '../lib/log';
 
 export async function getProvider(db: D1Database, id: number): Promise<ProviderRow> {
@@ -51,6 +53,9 @@ export async function listProviders(env: Env) {
         usedToday: u.today,
         usedMonth: u.month,
         webhook: !!p.webhook_id,
+        sentByOthers: !!p.sent_by_others,
+        // Today's messages from other apps past the cap are counted but not stored.
+        othersCapped: p.others_day === dayKey() && p.others_stored >= OTHERS_STORED_PER_DAY,
         config,
         domains: domains
           .filter((d) => d.provider_id === p.id)
@@ -104,7 +109,7 @@ export async function registerWebhook(env: Env, settings: AppSettings, providerI
   const token = randomToken(18);
   const url =
     p.type === 'resend' ? `${settings.appUrl}/api/webhooks/resend/${p.id}` : `${settings.appUrl}/api/webhooks/${p.type}/${p.id}/${token}`;
-  const hook = await adapter.setupWebhook(url);
+  const hook = await adapter.setupWebhook(url, { sentByOthers: !!p.sent_by_others });
   if (!hook) return false;
   // Re-registering replaces the old webhook instead of leaving it behind at the provider.
   await removeWebhook(env, p);
@@ -114,27 +119,27 @@ export async function registerWebhook(env: Env, settings: AppSettings, providerI
     'UPDATE providers SET webhook_id = ?, webhook_secret = ?, webhook_version = ? WHERE id = ?',
     hook.id,
     secret ? await encrypt(env, secret) : null,
-    WEBHOOK_VERSION,
+    p.sent_by_others ? 1 : 0,
     p.id,
   );
   return true;
 }
 
-// Bumped when a provider's webhook events change (RESEND_WEBHOOK_EVENTS). 1: Resend's email.sent.
-export const WEBHOOK_VERSION = 1;
-
-// Cron: registers webhooks made with an older event list again, one provider per run. Each is
+// Cron: registers a webhook again when its events no longer match the provider's "Mail other apps
+// send" switch (webhook_version 1 includes Resend's email.sent), one provider per run. Each is
 // tried once; when the provider refuses, the admin can re-register it from Integrations.
 // Webhooks added by hand ('manual') are the admin's to change.
-export async function upgradeWebhooks(env: Env, settings: AppSettings): Promise<void> {
+export async function upgradeWebhooks(env: Env, settings: AppSettings, providerId?: number): Promise<void> {
   if (!settings.appUrl || settings.appUrl.includes('localhost')) return;
-  const p = await first<{ id: number }>(
+  const p = await first<{ id: number; sent_by_others: number }>(
     env.DB,
-    "SELECT id FROM providers WHERE type = 'resend' AND webhook_id IS NOT NULL AND webhook_id != 'manual' AND webhook_version < ? LIMIT 1",
-    WEBHOOK_VERSION,
+    `SELECT id, sent_by_others FROM providers WHERE type = 'resend' AND webhook_id IS NOT NULL AND webhook_id != 'manual' AND webhook_version != sent_by_others${
+      providerId === undefined ? '' : ' AND id = ?'
+    } LIMIT 1`,
+    ...(providerId === undefined ? [] : [providerId]),
   );
   if (!p) return;
-  await run(env.DB, 'UPDATE providers SET webhook_version = ? WHERE id = ?', WEBHOOK_VERSION, p.id);
+  await run(env.DB, 'UPDATE providers SET webhook_version = ? WHERE id = ?', p.sent_by_others, p.id);
   try {
     if (!(await registerWebhook(env, settings, p.id))) throw new Error('The provider did not accept the webhook.');
   } catch (e) {
@@ -145,7 +150,7 @@ export async function upgradeWebhooks(env: Env, settings: AppSettings): Promise<
 export async function updateProvider(
   env: Env,
   id: number,
-  patch: { name?: string; config?: Record<string, unknown>; dailyLimit?: number | null; monthlyLimit?: number | null; isDefault?: boolean; priority?: number },
+  patch: { name?: string; config?: Record<string, unknown>; dailyLimit?: number | null; monthlyLimit?: number | null; isDefault?: boolean; priority?: number; sentByOthers?: boolean },
 ): Promise<void> {
   const p = await getProvider(env.DB, id);
   let configEnc = p.config;
@@ -175,6 +180,11 @@ export async function updateProvider(
       id,
     ),
   );
+  if (patch.sentByOthers !== undefined && p.type === 'resend') {
+    stmts.push(env.DB.prepare('UPDATE providers SET sent_by_others = ? WHERE id = ?').bind(patch.sentByOthers ? 1 : 0, id));
+    // Turned off: what was noted but not imported yet is dropped.
+    if (!patch.sentByOthers) stmts.push(env.DB.prepare('DELETE FROM provider_sent WHERE provider_id = ?').bind(id));
+  }
   await env.DB.batch(stmts);
 }
 

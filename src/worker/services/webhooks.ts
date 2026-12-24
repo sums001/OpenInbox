@@ -76,8 +76,10 @@ export async function handleResendWebhook(env: Env, providerId: number, req: Req
     data: { email_id: string; message_id?: string; broadcast_id?: string; from?: string; to?: string[]; subject?: string; created_at?: string; bounce?: { type?: string; message?: string } };
   };
   if (event.type === 'email.sent') {
-    // Broadcasts (Resend's newsletters) go to whole audiences, not from one person's mailbox.
-    if (!event.data?.email_id || !event.data.from || event.data.broadcast_id) return;
+    // Only while the provider's "Mail other apps send" switch is on (a webhook added by hand may
+    // include the event anyway). Broadcasts (Resend's newsletters) go to whole audiences, not
+    // from one person's mailbox.
+    if (!p.sent_by_others || !event.data?.email_id || !event.data.from || event.data.broadcast_id) return;
     const note = noteProviderSentStmt(env.DB, p.id, {
       providerMessageId: event.data.email_id,
       messageId: event.data.message_id,

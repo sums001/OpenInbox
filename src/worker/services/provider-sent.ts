@@ -26,6 +26,10 @@ export const PROVIDER_SENT_DELAY = MINUTE;
 const FETCH_PER_RUN = 5;
 const ROWS_PER_RUN = 50;
 const MAX_ATTEMPTS = 3;
+// Stored with their content per provider and UTC day; past that they are only counted. A stored
+// message is tens of rows (thread, message, body, search index), and another app's traffic
+// shouldn't use up the free plan's 100,000 D1 writes a day.
+export const OTHERS_STORED_PER_DAY = 200;
 
 export interface ProviderSentEvent {
   providerMessageId: string;
@@ -74,6 +78,8 @@ interface Row {
   sent_at: number;
   attempts: number;
   mailbox_id: number | null;
+  others_day: string | null;
+  others_stored: number;
 }
 
 const deleteStmt = (db: D1Database, r: Row) =>
@@ -92,19 +98,33 @@ export async function importProviderSent(env: Env, now = Date.now()): Promise<nu
   );
   const rows = await all<Row>(
     db,
-    `SELECT p.provider_id, p.provider_message_id, p.message_id, p.from_addr, p.from_name, p.to_addrs, p.subject, p.sent_at, p.attempts, a.mailbox_id
-       FROM provider_sent p LEFT JOIN addresses a ON a.address = p.from_addr WHERE p.noted_at <= ? ORDER BY p.noted_at LIMIT ?`,
+    `SELECT p.provider_id, p.provider_message_id, p.message_id, p.from_addr, p.from_name, p.to_addrs, p.subject, p.sent_at, p.attempts, a.mailbox_id,
+            pr.others_day, pr.others_stored
+       FROM provider_sent p JOIN providers pr ON pr.id = p.provider_id LEFT JOIN addresses a ON a.address = p.from_addr
+      WHERE p.noted_at <= ? ORDER BY p.noted_at LIMIT ?`,
     due,
     ROWS_PER_RUN,
   );
+  // Room left today for messages stored with their content, per provider.
+  const today = dayKey(now);
+  const room = new Map<number, number>();
+  for (const r of rows) if (!room.has(r.provider_id)) room.set(r.provider_id, OTHERS_STORED_PER_DAY - (r.others_day === today ? r.others_stored : 0));
+  const toStore: (Row & { mailbox_id: number })[] = [];
+  for (const r of rows) {
+    if (r.mailbox_id === null || toStore.length >= FETCH_PER_RUN || (room.get(r.provider_id) ?? 0) <= 0) continue;
+    room.set(r.provider_id, room.get(r.provider_id)! - 1);
+    toStore.push(r as Row & { mailbox_id: number });
+  }
   // Without a mailbox for the From address there is nothing to show: OpenInbox only counts it.
-  // (OpenInbox itself only sends from addresses it has mailboxes for.)
+  // (OpenInbox itself only sends from addresses it has mailboxes for.) The same goes for mail past
+  // the day's cap. The rest waits for a later run.
+  const capped = (r: Row) => r.mailbox_id !== null && !toStore.includes(r as Row & { mailbox_id: number }) && (room.get(r.provider_id) ?? 0) <= 0;
   const counted = rows
-    .filter((r) => r.mailbox_id === null)
+    .filter((r) => r.mailbox_id === null || capped(r))
     .flatMap((r) => [quotaStmt(db, r.provider_id, Math.max(1, parseJson<Address[]>(r.to_addrs, []).length), dayKey(r.sent_at)), deleteStmt(db, r)]);
   if (counted.length) await db.batch(counted);
   let handled = counted.length / 2;
-  for (const r of rows.filter((x): x is Row & { mailbox_id: number } => x.mailbox_id !== null).slice(0, FETCH_PER_RUN)) {
+  for (const r of toStore) {
     try {
       if (await importOne(env, r, now)) handled++;
     } catch (e) {
@@ -201,6 +221,9 @@ async function importOne(env: Env, r: Row & { mailbox_id: number }, now: number)
     dailyStatStmt(db, r.mailbox_id, 'sent', 1, day),
     counterStmt(db, 'sent', 1),
     bumpState(db, r.mailbox_id),
+    db
+      .prepare('UPDATE providers SET others_stored = CASE WHEN others_day = ? THEN others_stored + 1 ELSE 1 END, others_day = ? WHERE id = ?')
+      .bind(dayKey(now), dayKey(now), r.provider_id),
     deleteStmt(db, r),
   ]);
   return true;

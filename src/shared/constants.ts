@@ -30,12 +30,15 @@ export const DEFAULT_SETTINGS = {
   spamPolicy: 'spam' as SpamPolicy,
   remoteImages: 'block' as RemoteImagesPolicy,
   senderLogos: 'off' as SenderLogosPolicy,
+  tracking: 'off' as TrackingPolicy,
 };
 
 export type SpamPolicy = 'spam' | 'reject' | 'off';
 export type RemoteImagesPolicy = 'block' | 'allow';
 // Senders' BIMI logos next to their mail, for the whole instance.
 export type SenderLogosPolicy = 'off' | 'on';
+// Open and click tracking of all mail people send, for the whole instance.
+export type TrackingPolicy = 'off' | 'on';
 
 export const PROVIDER_TYPES = ['resend', 'brevo', 'mailjet', 'cloudflare', 'smtp'] as const;
 export type ProviderType = (typeof PROVIDER_TYPES)[number];
@@ -108,6 +111,13 @@ export type LabelColor = (typeof LABEL_COLORS)[number];
 
 export const ROLES = ['owner', 'admin', 'member'] as const;
 export type Role = (typeof ROLES)[number];
+
+// Inbox API key scopes: read mail, send mail, change threads (read state, folders, labels).
+export const API_SCOPES = ['read', 'send', 'modify'] as const;
+// 'admin' (the admin API at /api/v1/admin) is not in the list above: only an admin can give it,
+// and only to a phone, when allowing it to connect. A key made by hand never has it.
+export type ApiScope = (typeof API_SCOPES)[number] | 'admin';
+export const API_KEY_PREFIX = 'oik_';
 
 // Cloudflare API token permissions OpenInbox needs. `id` is the permission group ID (from the
 // List permission groups API), which the pre-filled token link uses: the dashboard has no short key
