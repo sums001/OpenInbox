@@ -6,14 +6,18 @@ import { Buffer } from 'node:buffer';
 import type { AppBindings, SessionUser } from '../types';
 import type { Env } from '../env';
 import { body, intParam } from '../lib/validate';
-import { apiSendSchema, apiThreadActionSchema } from '../../shared/schemas';
+import { apiSendSchema, apiThreadActionSchema, devicePushSchema } from '../../shared/schemas';
+import { setPushToken } from '../services/device-push';
 import { FOLDERS, type Folder } from '../../shared/constants';
 import { all, first, placeholders, run } from '../db/db';
 import { loadSettings } from '../db/settings';
 import { assertMessage, assertThread } from '../auth/access';
-import { currentUser } from '../auth/middleware';
-import { assertKeyMailbox, currentKey, keyMailboxes, requireScope } from '../auth/api-key';
-import { badRequest, HttpError, notFound } from '../lib/errors';
+import { clientIp, currentUser } from '../auth/middleware';
+import { assertKeyMailbox, assertWrites, currentKey, keyMailboxes, requireScope } from '../auth/api-key';
+import { ROWS_PER_THREAD_ACTION, rowsPerSend } from '../auth/rate-limit';
+import { cursorSince } from '../db/sequence';
+import { badRequest, conflict, HttpError, notFound } from '../lib/errors';
+import { audit } from '../services/audit';
 import { parseJson } from '../lib/json';
 import { contentDisposition } from '../mail/decode';
 import { normalizeAddress, type Address } from '../mail/address';
@@ -32,7 +36,29 @@ const MIME_TYPE = /^[\w.+-]+\/[\w.+-]+$/;
 api.get('/me', (c) => {
   const user = currentUser(c);
   const key = currentKey(c);
-  return c.json({ user: { id: user.id, email: user.email, name: user.name }, key: { id: key.id, scopes: key.scopes, mailboxIds: key.mailboxIds } });
+  return c.json({ user: { id: user.id, email: user.email, name: user.name, role: user.role }, key: { id: key.id, kind: key.kind, scopes: key.scopes, mailboxIds: key.mailboxIds } });
+});
+
+// New-mail alerts for a phone connected by QR code: it registers its push token, or null to stop
+// them (services/device-push.ts). The alerts carry no sender, subject or text.
+api.post('/device/push', async (c) => {
+  const user = currentUser(c);
+  const key = currentKey(c);
+  if (key.kind !== 'device') throw conflict('Only a phone connected in Settings > Devices gets new-mail alerts.');
+  const { token } = await body(c, devicePushSchema);
+  await setPushToken(c.env.DB, key.id, user.id, token);
+  return c.json({ ok: true, enabled: !!token });
+});
+
+// A phone connected by QR code disconnects itself (Remove from phone in the app): its key is
+// deleted, and it leaves Settings > Devices. An API key created by hand is the user's to delete.
+api.post('/device/disconnect', async (c) => {
+  const user = currentUser(c);
+  const key = currentKey(c);
+  if (key.kind !== 'device') throw conflict('This is an API key, not a connected phone. Delete it in Settings > API keys.');
+  await run(c.env.DB, 'DELETE FROM api_keys WHERE id = ?', key.id);
+  await audit(c.env.DB, { userId: user.id, action: 'account.device_removed', target: key.name, details: { by: 'device' }, ip: clientIp(c) });
+  return c.json({ ok: true });
 });
 
 api.get('/mailboxes', requireScope('read'), async (c) => {
@@ -102,6 +128,7 @@ api.post('/threads/actions', requireScope('modify'), async (c) => {
         ...allowed,
       )
     : [];
+  if (rows.length) await assertWrites(c, rows.length * ROWS_PER_THREAD_ACTION);
   await applyThreadAction(c.env, await loadSettings(c.env.DB), rows.map((r) => ({ id: r.id, mailboxId: r.mailbox_id })), input.action, {
     labelId: input.labelId,
     until: input.until,
@@ -155,7 +182,7 @@ api.get('/messages', requireScope('read'), async (c) => {
   } else if (c.req.query('since') !== undefined) {
     const since = Number(c.req.query('since'));
     if (!Number.isFinite(since)) throw badRequest('since must be milliseconds since the epoch.');
-    after = await seqBefore(db, mailboxIds, since);
+    after = await cursorSince(db, since);
   }
   if (!mailboxIds.length) return c.json({ messages: [], nextCursor: String(after) });
   const rows = await all<MessageListRow>(
@@ -195,19 +222,6 @@ api.get('/messages', requireScope('read'), async (c) => {
     nextCursor: String(rows.at(-1)?.seq ?? after),
   });
 });
-
-// The sequence number just before the first message created at or after `since`; with none, the
-// latest number, so polling starts from now.
-async function seqBefore(db: D1Database, mailboxIds: number[], since: number): Promise<number> {
-  const first = mailboxIds.length
-    ? await db
-        .prepare(`SELECT MIN(seq) AS seq FROM messages WHERE mailbox_id IN (${placeholders(mailboxIds.length)}) AND created_at >= ? AND seq IS NOT NULL`)
-        .bind(...mailboxIds, since)
-        .first<{ seq: number | null }>()
-    : null;
-  if (first?.seq) return first.seq - 1;
-  return (await db.prepare("SELECT value FROM sequences WHERE name = 'messages'").first<{ value: number }>())?.value ?? 0;
-}
 
 api.get('/messages/:id', requireScope('read'), async (c) => {
   const m = await assertMessage(c.env.DB, currentUser(c), intParam(c, 'id'));
@@ -281,6 +295,7 @@ api.post('/messages', requireScope('send'), async (c) => {
     const parent = await first<{ mailbox_id: number }>(db, 'SELECT mailbox_id FROM messages WHERE id = ?', input.inReplyTo);
     if (!parent || parent.mailbox_id !== from.mailbox_id) throw badRequest('inReplyTo must be a message in the same mailbox as from.');
   }
+  await assertWrites(c, rowsPerSend(input.to.length + input.cc.length + input.bcc.length));
   // Attachments go through the same R2 uploads as the web composer.
   const uploadIds: string[] = [];
   if (input.attachments.length) {

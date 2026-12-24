@@ -1,6 +1,6 @@
 // The Hono API. Static assets (the web app) are served by Cloudflare before the Worker runs;
 // wrangler.jsonc sends only /api/* here (run_worker_first).
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import type { AppBindings } from './types';
 import type { Env } from './env';
 import { errorMessage, HttpError } from './lib/errors';
@@ -19,10 +19,11 @@ import { mail } from './routes/mail';
 import { compose } from './routes/compose';
 import { admin } from './routes/admin';
 import { webhooks } from './routes/webhooks';
+import { devices } from './routes/devices';
 import { api } from './routes/api';
-import { tracking } from './routes/tracking';
-import { apiKeyAuth } from './auth/api-key';
+import { apiKeyAuth, requireKeyAdmin } from './auth/api-key';
 import { bimi } from './routes/bimi';
+import { tracking } from './routes/tracking';
 
 export const app = new Hono<AppBindings>().basePath('/api');
 
@@ -57,6 +58,27 @@ app.use('*', async (c, next) => {
   if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store');
 });
 
+// The Inbox API authenticates with a key in the Authorization header, never with cookies, so
+// apps running in a browser, on any site, may call it (like GitHub's API): the browser adds no
+// credential to these requests. /health lets such an app check an address is OpenInbox. The admin
+// API for phones (/v1/admin) also changes and deletes things.
+const API_CORS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, Idempotency-Key',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
+  'Access-Control-Expose-Headers': 'Retry-After',
+  'Access-Control-Max-Age': '86400',
+};
+const apiCors: MiddlewareHandler<AppBindings> = async (c, next) => {
+  for (const [k, v] of Object.entries(API_CORS)) c.header(k, v);
+  if (c.req.method === 'OPTIONS') return c.body(null, 204);
+  await next();
+};
+app.use('/v1/*', apiCors);
+app.use('/health', apiCors);
+app.use('/devices/pair', apiCors);
+app.use('/devices/pair/*', apiCors);
+
 app.get('/health', (c) => c.json({ ok: true, version: __APP_VERSION__ }));
 
 async function migrated(env: Env): Promise<void> {
@@ -78,7 +100,7 @@ app.use('*', async (c, next) => {
   c.set('settings', await loadSettings(c.env.DB));
   const path = c.req.path;
   c.set('apiKey', null);
-  if (path.startsWith('/api/webhooks/') || path.startsWith('/api/t/') || path.startsWith('/api/bimi/')) return next();
+  if (path.startsWith('/api/webhooks/') || path.startsWith('/api/bimi/') || path.startsWith('/api/t/')) return next();
   // The Inbox API never reads the session cookie; apiKeyAuth sets the user from the key.
   if (path.startsWith('/api/v1/')) {
     if (!(await isSetupComplete(c.env.DB))) throw new HttpError(409, 'setup_required', 'Finish setup first.');
@@ -96,10 +118,14 @@ app.use('*', async (c, next) => {
 app.route('/setup', setup);
 app.route('/auth', auth);
 app.route('/webhooks', webhooks);
-app.route('/t', tracking);
+app.route('/devices', devices);
 app.route('/bimi', bimi);
+app.route('/t', tracking);
 
 app.use('/v1/*', apiKeyAuth);
+// A phone with admin access: the web app's admin API, without the routes marked webOnly.
+app.use('/v1/admin/*', requireKeyAdmin);
+app.route('/v1/admin', admin);
 app.route('/v1', api);
 
 // A forced password change still allows changing the password (and reading the session).

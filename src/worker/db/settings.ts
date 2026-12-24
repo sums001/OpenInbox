@@ -6,6 +6,8 @@ import { all, run } from './db';
 export interface AppSettings {
   setupCompletedAt: number | null;
   instanceName: string;
+  logoUrl: string | null;
+  faviconUrl: string | null;
   appUrl: string | null;
   cfAccountId: string | null;
   cfAccountName: string | null;
@@ -20,8 +22,8 @@ export interface AppSettings {
   spamRetentionDays: number;
   spamPolicy: SpamPolicy;
   remoteImages: RemoteImagesPolicy;
-  tracking: TrackingPolicy;
   senderLogos: SenderLogosPolicy;
+  tracking: TrackingPolicy;
   keyCheck: string | null; // a known value encrypted at setup, to detect a changed ENCRYPTION_KEY
   keyGeneratedAt: number | null; // set when setup generated ENCRYPTION_KEY instead of the deployer
 }
@@ -29,6 +31,8 @@ export interface AppSettings {
 const KEYS: Record<keyof AppSettings, string> = {
   setupCompletedAt: 'setup.completed_at',
   instanceName: 'instance.name',
+  logoUrl: 'instance.logo_url',
+  faviconUrl: 'instance.favicon_url',
   appUrl: 'app.url',
   cfAccountId: 'cf.account_id',
   cfAccountName: 'cf.account_name',
@@ -43,8 +47,8 @@ const KEYS: Record<keyof AppSettings, string> = {
   spamRetentionDays: 'mail.spam_retention_days',
   spamPolicy: 'mail.spam_policy',
   remoteImages: 'mail.remote_images',
-  tracking: 'mail.tracking',
   senderLogos: 'mail.sender_logos',
+  tracking: 'mail.tracking',
   keyCheck: 'crypto.key_check',
   keyGeneratedAt: 'crypto.key_generated_at',
 };
@@ -54,6 +58,8 @@ const NUMERIC = new Set<keyof AppSettings>(['setupCompletedAt', 'keyGeneratedAt'
 const DEFAULTS: AppSettings = {
   setupCompletedAt: null,
   instanceName: 'OpenInbox',
+  logoUrl: null,
+  faviconUrl: null,
   appUrl: null,
   cfAccountId: null,
   cfAccountName: null,
@@ -68,8 +74,8 @@ const DEFAULTS: AppSettings = {
   spamRetentionDays: DEFAULT_SETTINGS.spamRetentionDays,
   spamPolicy: DEFAULT_SETTINGS.spamPolicy,
   remoteImages: DEFAULT_SETTINGS.remoteImages,
-  tracking: DEFAULT_SETTINGS.tracking,
   senderLogos: DEFAULT_SETTINGS.senderLogos,
+  tracking: DEFAULT_SETTINGS.tracking,
   keyCheck: null,
   keyGeneratedAt: null,
 };

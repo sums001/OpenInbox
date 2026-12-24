@@ -18,6 +18,9 @@ Create a key in **Settings → API keys**. A key acts as you, limited to what yo
 | `send` | Send and schedule messages, cancel scheduled ones |
 | `modify` | Mark read or unread, star, archive, move to spam or trash, snooze, label |
 
+A fourth permission, `admin`, gives the [admin API](#admin-api). Keys made in Settings → API keys
+can't have it: only a phone connected by QR code can, when an admin gives it.
+
 You can also limit a key to some of your inboxes and give it an expiry date. Creating a key asks
 for your password, since a key keeps working after you sign out. The key is shown once;
 OpenInbox stores only a hash of it. Deleting the key, disabling its user or removing the user from
@@ -36,7 +39,12 @@ Cookies don't authenticate the API, and API keys don't work for the web app's ow
 
 - **60 requests per minute** per user, across all their keys. Over that, the API answers `429`
   with a `Retry-After` header (seconds). Poll every minute or so rather than continuously: each
-  request uses some of the free plan's daily database budget.
+  request reads from the database, which has a daily limit on the free plan.
+- **Changes: about 5,000 conversations or 350 sent messages a day** per user, across all their
+  keys (a mix counts together, and each recipient counts a little). The free plan's database accepts 100,000 written rows a day for
+  the whole instance, incoming mail included, and this keeps one script from using them up. Over
+  that, changes answer `429` with the code `daily_limit` and a `Retry-After` header; reading keeps
+  working.
 - Sent mail counts against your sending providers' daily and monthly limits, exactly like mail
   sent from the web app, and falls back between providers the same way.
 - Cloudflare's free plan allows 100,000 Worker requests a day for the whole instance.
@@ -58,19 +66,21 @@ Errors use HTTP status codes and a JSON body:
 | --- | --- |
 | `400` | Invalid request (`validation`, `bad_from`, …) |
 | `401` | Missing, unknown, deleted or expired key |
-| `403` | The key lacks the permission, or you can read the mailbox but not send from it |
+| `403` | The key lacks the permission, or you can read the mailbox but not send from it. `web_only`: an admin route that only the web app can call |
 | `404` | Not found, or outside the key's mailboxes |
 | `409` | Not possible in this setup, e.g. `attachments_disabled`, `no_provider` |
-| `429` | Rate limited |
+| `429` | Too many requests this minute (`rate_limited`) or changes today (`daily_limit`) |
 
 ## Endpoints
 
 ### `GET /me`
 
-The key's user and limits.
+The key's user and limits. `role` is the user's role now: `owner`, `admin` or `member`. `kind` is
+`key` for a key made in Settings > API keys, or `device` for a phone connected by QR code
+(Settings > Devices).
 
 ```json
-{ "user": { "id": 1, "email": "ann@example.com", "name": "Ann" }, "key": { "id": 7, "scopes": ["read", "send"], "mailboxIds": null } }
+{ "user": { "id": 1, "email": "ann@example.com", "name": "Ann", "role": "admin" }, "key": { "id": 7, "kind": "key", "scopes": ["read", "send"], "mailboxIds": null } }
 ```
 
 ### `GET /mailboxes` · `read`
@@ -136,6 +146,8 @@ Messages in the order they became visible: received mail when it is stored, sent
 sent (a scheduled message appears once it goes out), newest last. Made for polling: keep the
 `nextCursor` from each response and pass it next time to get only what is new. The order is the
 order the database stored them in, so messages that arrive at the same moment are never skipped.
+It covers messages from after the instance was updated to a version with the API; for older mail
+use `GET /threads` or `GET /search`.
 
 | Query | |
 | --- | --- |
@@ -143,7 +155,7 @@ order the database stored them in, so messages that arrive at the same moment ar
 | `direction` | `in` (received) or `out` (sent) |
 | `folder` | `inbox`, `archive`, `spam` or `trash` |
 | `cursor` | `nextCursor` from the previous response. Treat it as an opaque string. |
-| `since` | Instead of `cursor`, on the first request: start with messages from this time (milliseconds since the epoch). `since=<now>` returns nothing yet and a cursor to poll from. Without either, polling starts at the oldest message. |
+| `since` | Instead of `cursor`, on the first request: start with messages that became visible at this time or later (milliseconds since the epoch). `since=<now>` returns nothing yet and a cursor to poll from. Without either, polling starts at the oldest message it covers. |
 | `limit` | 1–100, default 50 |
 
 ```json
@@ -213,6 +225,58 @@ Searches like the web app: `?q=invoice from:ann has:attachment before:2026-01-01
 `trash`, `snooze` (with `until`, milliseconds), `unsnooze`, `label` and `unlabel` (with
 `labelId`). Threads outside the key's mailboxes are skipped; the response says how many were
 changed: `{ "ok": true, "count": 1 }`.
+
+### `POST /device/push`
+
+For a phone's own key (`kind` `device`): registers the phone for new-mail alerts, or stops them.
+
+```json
+{ "token": "ExponentPushToken[...]" }
+```
+
+`token` is an Expo push token, or `null` to stop. When mail arrives in an inbox the key's user is
+a member of, OpenInbox sends the phone an alert through Expo's push service. The alert says "New
+mail" and the address it came to, and carries `data` for opening it (`threadId`, `mailboxId`,
+`userId`, `server`): never the sender, subject or text. Spam, imported mail and mail a filter moved
+out of the inbox send none. Any other key gets `409`.
+
+### `POST /device/disconnect`
+
+For a phone's own key (`kind` `device`): deletes it, so the phone leaves Settings > Devices. The
+mobile app calls it when you remove the account from the phone. Any other key gets `409`; delete
+those in Settings > API keys. Returns `{ "ok": true }`.
+
+## Admin API
+
+`/api/v1/admin/*` is the admin API of the web app (Admin in the menu), for the OpenInbox mobile
+app: the same endpoints, requests and responses as `/api/admin/*`, called with a key instead of
+the web app's cookie. For example `GET /admin/overview`, `GET /admin/users`,
+`PATCH /admin/users/{id}`, `POST /admin/mailboxes` or `PATCH /admin/settings`. They are made for
+OpenInbox's own apps and may change between versions.
+
+A request needs both:
+
+- **The `admin` permission.** An admin or owner gives it to a phone while allowing it to connect
+  (Settings → Devices → Connect a phone → Admin access), and can take it away there at any time;
+  the phone keeps its mail. Keys made by hand never have it.
+- **An admin account, right now.** The user's role is checked on every request: when an admin
+  is made a member, their phones lose the admin API at once (`403`), though they keep their mail.
+
+Changes to the server's credentials stay in the web app, where you sign in with your password.
+These answer `403` with the code `web_only`:
+
+| Endpoint | Why |
+| --- | --- |
+| `POST /admin/cloudflare/token` | Replaces the Cloudflare API token |
+| `POST /admin/storage/r2` | Sets the R2 access keys for attachments |
+| `POST /admin/reencrypt` | Re-encrypts every stored secret (key rotation) |
+| `POST /admin/providers` | Adds a sending provider with its API key or SMTP password. Cloudflare, which has no key, is allowed |
+| `PATCH /admin/providers/{id}` with `config` | Changes a provider's keys. Its name, limits, order and default may change |
+| `POST /admin/providers/{id}/webhook` | Registers the delivery webhook again, with a new signing secret |
+| `POST /admin/providers/{id}/webhook-secret` | Sets a webhook's signing secret |
+
+No admin endpoint shows the server's credentials: provider and R2 keys appear masked, as in the
+web app.
 
 ## Tracking
 
