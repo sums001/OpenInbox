@@ -711,6 +711,8 @@ interface StorageInfo {
   buckets?: string[];
   // The S3 keys come from OpenInbox's own Cloudflare token.
   fromToken?: boolean;
+  // Those keys are from an earlier token, because the current one can't reach R2.
+  oldToken?: boolean;
   accountId: string | null;
   summary: { d1Bytes: number | null; messages: number };
 }
@@ -774,6 +776,19 @@ function StorageSection() {
                   Test
                 </Button>
               </div>
+            )}
+            {s?.oldToken && (
+              <Alert
+                tone="warning"
+                title="Attachments still use your previous Cloudflare token"
+                action={
+                  <Button size="sm" loading={busy === 'token-keys'} onClick={() => run('token-keys', () => post('/admin/storage/r2/token', { bucket: s.bucket }).then(refresh), 'Attachments use the current token')}>
+                    Use the current token
+                  </Button>
+                }
+              >
+                The current token can't reach the bucket, so keeping attachments stops when the previous token is deleted. Give the current one <b className="font-medium">Workers R2 Storage: Edit</b> in Cloudflare, then switch to it here.
+              </Alert>
             )}
             <ol className="flex flex-col gap-4">
               <SetupStep n={1} title="Enable R2 on your Cloudflare account" done={s?.r2Enabled === true}>

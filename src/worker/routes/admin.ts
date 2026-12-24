@@ -34,7 +34,7 @@ import { loadSettings, rawSetting, saveSettings, setRawSetting, type AppSettings
 import { clientIp, currentUser } from '../auth/middleware';
 import { assertWebApp, webOnly } from '../auth/api-key';
 import { badRequest, conflict, errorMessage, HttpError, notFound } from '../lib/errors';
-import { decrypt, encrypt, encryptJson } from '../lib/crypto';
+import { decrypt, encrypt, encryptJson, sha256Hex } from '../lib/crypto';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { PROVIDER_INFO } from '../../shared/constants';
@@ -479,13 +479,20 @@ admin.post('/cloudflare/token', webOnly, async (c) => {
   const check = await verifyToken(cf);
   if (!check.valid) throw new HttpError(400, 'invalid_token', check.message ?? 'Cloudflare rejected this token.');
   await saveSettings(c.env.DB, { cfTokenEnc: await encrypt(c.env, token) });
-  // Attachment keys derived from the old token follow the new one.
+  // Attachment keys derived from the old token follow the new one, once they work: a token without
+  // R2 access would stop attachments at once, while the old keys last as long as the old token.
   const settings = await settingsOf(c);
   if (settings.r2Enc && settings.cfAccountId) {
     const r2 = await decryptJsonSafe(c.env, settings.r2Enc).catch(() => null);
     if (r2?.fromToken) {
-      const keys = await r2KeysFromToken(cf, token, settings.cfAccountId).catch(() => null);
-      if (keys) await saveSettings(c.env.DB, { r2Enc: await encryptJson(c.env, { ...r2, ...keys }) });
+      const next = await r2KeysFromToken(cf, token, settings.cfAccountId)
+        .then(async (keys) => {
+          const config: R2Config = { ...r2, ...keys };
+          await new R2S3Store(config).selfTest();
+          return config;
+        })
+        .catch(() => null);
+      if (next) await saveSettings(c.env.DB, { r2Enc: await encryptJson(c.env, next) });
     }
   }
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'cloudflare.token_replaced', ip: clientIp(c) });
@@ -504,10 +511,16 @@ admin.post('/cloudflare/detect', async (c) => {
 
 async function r2Info(c: { env: AppBindings['Bindings'] }, settings: AppSettings) {
   let config: Omit<R2Config, 'secretAccessKey'> | null = null;
+  // The keys belong to an earlier Cloudflare token: they stop working when that one is deleted.
+  let oldToken = false;
   if (settings.r2Enc) {
     try {
-      const { secretAccessKey: _secret, ...rest } = await decryptJsonSafe(c.env, settings.r2Enc);
+      const { secretAccessKey, ...rest } = await decryptJsonSafe(c.env, settings.r2Enc);
       config = rest;
+      if (rest.fromToken) {
+        const token = await cfToken(c.env, settings);
+        oldToken = !!token && (await sha256Hex(token)) !== secretAccessKey;
+      }
     } catch {
       config = null;
     }
@@ -518,6 +531,7 @@ async function r2Info(c: { env: AppBindings['Bindings'] }, settings: AppSettings
     bucket: config?.bucket ?? null,
     accessKeyId: config?.accessKeyId ? `${config.accessKeyId.slice(0, 6)}…` : null,
     fromToken: !!config?.fromToken,
+    oldToken,
   };
 }
 

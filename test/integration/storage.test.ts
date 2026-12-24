@@ -52,6 +52,24 @@ describe('attachment storage', () => {
     expect((await r2Config()).secretAccessKey).toBe(await sha256Hex('valid-token-0123456789abcdef'));
   });
 
+  it("keeps the working keys, and says so, when a new token can't reach R2", async () => {
+    fake.state.r2Enabled = true;
+    await admin.post('/api/admin/storage/r2/token', { bucket: 'openinbox-mail' });
+    expect((await admin.get('/api/admin/storage')).oldToken).toBe(false);
+
+    admin.envOverride = { CF_API_TOKEN: undefined };
+    fake.state.s3Keys = [];
+    await admin.post('/api/admin/cloudflare/token', { token: 'valid-token-0123456789abcdef' });
+    expect((await r2Config()).secretAccessKey).toBe(await sha256Hex('test-cf-token'));
+    expect(await admin.get('/api/admin/storage')).toMatchObject({ mode: 'r2', configured: true, oldToken: true });
+
+    // Once the new token has access, one click moves to it.
+    fake.state.s3Keys = ['tok'];
+    await admin.post('/api/admin/storage/r2/token', { bucket: 'openinbox-mail' });
+    expect((await r2Config()).secretAccessKey).toBe(await sha256Hex('valid-token-0123456789abcdef'));
+    expect((await admin.get('/api/admin/storage')).oldToken).toBe(false);
+  });
+
   it('says what is missing when the token has no R2 access', async () => {
     fake.state.r2Enabled = true;
     fake.state.s3Keys = [];
