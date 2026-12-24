@@ -294,6 +294,35 @@ These answer `403` with the code `web_only`:
 No admin endpoint shows the server's credentials: provider and R2 keys appear masked, as in the
 web app.
 
+## MCP for AI agents
+
+`POST /api/v1/mcp` is an [MCP](https://modelcontextprotocol.io) server (stateless Streamable HTTP, JSON responses), so an AI agent such as Claude can read and handle your mail. It takes a normal API key as `Authorization: Bearer`, and the key's permissions decide which tools the agent gets:
+
+| Permission | Tools |
+| --- | --- |
+| `read` | `list_mailboxes`, `list_conversations`, `search`, `read_conversation` |
+| `modify` | `update_conversations`: read, unread, star, archive, label, snooze, Spam or Trash. Nothing is deleted for good |
+| `send` | `send_message`, also as a reply with `inReplyTo` |
+
+For example, in an MCP client that takes a URL and headers:
+
+```json
+{
+  "mcpServers": {
+    "openinbox": {
+      "type": "http",
+      "url": "https://mail.example.com/api/v1/mcp",
+      "headers": { "Authorization": "Bearer oik_..." }
+    }
+  }
+}
+```
+
+Each tool call runs as one API request, with the same mailbox limits, rate limit and daily write allowance. Requests that aren't tool calls also count toward the rate limit.
+
+> [!WARNING]
+> Anyone can write the mail that lands in your inbox, and an agent reads all of it. Give an agent a key with `read`, or `read` and `modify`, limited to the mailboxes it needs. Add `send` only if you want it to send mail on its own.
+
 ## Tracking
 
 An admin can turn on tracking for the whole instance in **Admin → Settings → Open and click
