@@ -113,11 +113,13 @@ export const providerPatchSchema = z.object({
   priority: z.number().int().min(0).max(1000).optional(),
 });
 
+const bucketName = z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.');
 export const r2Schema = z.object({
-  bucket: z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.'),
+  bucket: bucketName,
   accessKeyId: z.string().trim().min(10).max(200),
   secretAccessKey: z.string().trim().min(10).max(200),
 });
+export const r2BucketSchema = z.object({ bucket: bucketName });
 
 export const settingsSchema = z.object({
   instanceName: z.string().trim().min(1).max(60).optional(),
@@ -146,9 +148,23 @@ export const composeSchema = z.object({
 
 export const sendSchema = z.object({ sendAt: z.number().int().nullable().optional() });
 
+const threadAction = z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'spam', 'notspam', 'trash', 'delete', 'snooze', 'unsnooze', 'label', 'unlabel', 'assign']);
+
 export const threadActionSchema = z.object({
   threadIds: z.array(id).min(1).max(500),
-  action: z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'spam', 'notspam', 'trash', 'delete', 'snooze', 'unsnooze', 'label', 'unlabel', 'assign']),
+  action: threadAction,
+  labelId: id.optional(),
+  until: z.number().int().optional(),
+  userId: id.nullable().optional(),
+});
+
+// An action on every conversation in a view, one batch per request (see routes/mail.ts).
+export const viewActionSchema = z.object({
+  mailbox: z.union([z.literal('all'), id]),
+  view: z.enum(['inbox', 'sent', 'drafts', 'starred', 'snoozed', 'archive', 'allmail', 'spam', 'trash', 'label', 'assigned']),
+  label: id.optional(),
+  cursor: z.string().max(64).nullable().optional(),
+  action: threadAction,
   labelId: id.optional(),
   until: z.number().int().optional(),
   userId: id.nullable().optional(),
@@ -181,4 +197,5 @@ export const filterSchema = z.object({
 export const noteSchema = z.object({ body: z.string().trim().min(1).max(5000) });
 export const blockSchema = z.object({ pattern: z.string().trim().min(3).max(254), mailboxId: id.nullable().optional() });
 export const destinationSchema = z.object({ email: z.string().trim().email().max(254) });
+export const forwardRuleSchema = z.object({ domainId: id, ruleId: z.string().trim().min(1).max(64), enabled: z.boolean().optional() });
 export const trustedSenderSchema = z.object({ pattern: z.string().trim().min(3).max(254) });

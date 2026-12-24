@@ -5,6 +5,7 @@ import { del, get, patch, post, put, errorText } from '../../lib/api';
 import { timeAgo } from '../../lib/format';
 import { useAction, useInvalidate } from '../../lib/hooks';
 import { cn } from '../../lib/utils';
+import { runDomainSetup } from '../../lib/domain-setup';
 import { PROVIDER_INFO } from '../../../shared/constants';
 import type { DomainInfo, DomainSetupStep, MailboxAdmin, ProviderInfo, SenderLogo, ZoneInspection } from '../../lib/types';
 import { Button, IconButton } from '../../components/ui/button';
@@ -86,17 +87,6 @@ function StepList({ steps, running }: { steps: DomainSetupStep[]; running?: bool
   );
 }
 
-async function runSteps(domainId: number, onSteps: (s: DomainSetupStep[]) => void, reset = false): Promise<{ done: boolean; error?: string; step?: string }> {
-  for (let i = 0; i < 6; i++) {
-    const r = await post<{ steps: DomainSetupStep[]; done: boolean }>(`/admin/domains/${domainId}/setup${i === 0 && reset ? '?reset=1' : ''}`);
-    onSteps(r.steps);
-    if (r.done) return { done: true };
-    const failed = r.steps.find((s) => s.status === 'error');
-    if (failed) return { done: false, error: failed.message, step: failed.label };
-  }
-  return { done: false };
-}
-
 function Status({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
     <span className="flex items-center gap-[5px] whitespace-nowrap [&>svg]:h-[13px] [&>svg]:w-[13px]">
@@ -120,7 +110,7 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
   const finish = async () => {
     setRunning(true);
     try {
-      await runSteps(d.id, setSteps);
+      await runDomainSetup(d.id, setSteps);
     } finally {
       setRunning(false);
       onChanged();
@@ -131,7 +121,15 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
   // provider that has no domain API (Cloudflare, SMTP) is connected.
   const sending = providers.flatMap((p) => p.domains.filter((x) => x.domainId === d.id));
   const noDomainApi = providers.some((p) => !PROVIDER_INFO[p.type].hasDomainApi);
-  const sendState = sending.some((x) => x.status === 'verified') ? 'ok' : sending.some((x) => x.status === 'pending') ? 'pending' : noDomainApi ? 'ok' : 'off';
+  const sendState = sending.some((x) => x.status === 'verified')
+    ? 'ok'
+    : sending.some((x) => x.status === 'pending')
+      ? 'pending'
+      : noDomainApi
+        ? 'ok'
+        : sending.some((x) => x.status === 'failed')
+          ? 'failed'
+          : 'off';
   const issues = health?.items.filter((h) => h.status !== 'ok') ?? [];
   const errors = issues.filter((h) => h.status === 'error');
   const tone = d.status === 'error' || errors.length ? 'danger' : !d.setup.done || d.status === 'pending' || issues.length ? 'warning' : d.status === 'active' ? 'success' : 'neutral';
@@ -148,8 +146,18 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
             <Status icon={d.status === 'active' ? <CircleCheck className="text-success" /> : d.status === 'error' ? <CircleX className="text-danger" /> : <CircleDashed className="text-warning" />}>
               {d.status === 'active' ? 'Receiving mail' : d.status === 'error' ? 'Not receiving' : d.status === 'disabled' ? 'Disabled' : 'Receiving pending'}
             </Status>
-            <Status icon={sendState === 'ok' ? <CircleCheck className="text-success" /> : sendState === 'pending' ? <CircleDashed className="text-warning" /> : <CircleX className="text-faint" />}>
-              {sendState === 'ok' ? 'Sending' : sendState === 'pending' ? 'Sending pending' : 'Not sending'}
+            <Status
+              icon={
+                sendState === 'ok' ? (
+                  <CircleCheck className="text-success" />
+                ) : sendState === 'pending' ? (
+                  <CircleDashed className="text-warning" />
+                ) : (
+                  <CircleX className={sendState === 'failed' ? 'text-danger' : 'text-faint'} />
+                )
+              }
+            >
+              {sendState === 'ok' ? 'Sending' : sendState === 'pending' ? 'Sending pending' : sendState === 'failed' ? "Can't send" : 'Not sending'}
             </Status>
             {health && (
               <Status icon={!issues.length ? <CircleCheck className="text-success" /> : errors.length ? <CircleX className="text-danger" /> : <TriangleAlert className="text-warning" />}>
@@ -161,6 +169,16 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
               {d.healthCheckedAt ? ` · checked ${timeAgo(d.healthCheckedAt)}` : ''}
             </span>
           </div>
+          {/* What's wrong, without opening the DNS records: e.g. a provider refusing the domain. */}
+          {errors.length > 0 && (
+            <div className="mt-1.5 space-y-0.5 text-[12.5px] text-danger">
+              {errors.map((h) => (
+                <div key={h.key}>
+                  {h.label}: {h.detail}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-1.5">
           <Button size="xs" icon={<ListChecks />} onClick={() => setShowHealth((s) => !s)} className={cn(showHealth && 'bg-surface-2')}>
@@ -649,7 +667,7 @@ function AddDomainDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (
     setBusy(true);
     setError(null);
     try {
-      const r = await runSteps(id, setSteps);
+      const r = await runDomainSetup(id, setSteps);
       if (r.done) setDone(true);
       else if (r.error) setError({ message: r.error, step: r.step });
     } catch (e) {

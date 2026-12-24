@@ -9,10 +9,25 @@ import { withSignature, Composer, type ComposeState, type SendRequest } from './
 import { MailSidebar } from './MailSidebar';
 import { ThreadList } from './ThreadList';
 import { ThreadView } from './ThreadView';
-import { useMailboxes, useMailSync, useThreadActions, useThreads } from './data';
-import { useToast } from '../../components/ui/overlay';
+import { useMailboxes, useMailSync, useThreadActions, useThreads, useViewAction, useViewCount, type Action, type ActionOpts, type BulkProgress } from './data';
+import { singleKeysOn } from './CommandPalette';
+import { useAnnounce, useToast } from '../../components/ui/overlay';
 import { Kbd, PageSpinner } from '../../components/ui/misc';
 import type { ThreadSummary } from '../../lib/types';
+import type { MessageRequest } from './ThreadView';
+
+const BULK_VERBS: Partial<Record<Action, string>> = {
+  archive: 'Archiving',
+  inbox: 'Moving to Inbox',
+  trash: 'Moving to Trash',
+  delete: 'Deleting',
+  spam: 'Marking as spam',
+  read: 'Marking as read',
+  unread: 'Marking as unread',
+  star: 'Starring',
+  unstar: 'Unstarring',
+  snooze: 'Snoozing',
+};
 
 export default function MailPage() {
   return (
@@ -30,6 +45,15 @@ function isTyping(e: KeyboardEvent): boolean {
   return t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName);
 }
 
+// Enter and Space on a button or link already press it.
+function onControl(e: KeyboardEvent): boolean {
+  return (e.key === 'Enter' || e.key === ' ') && !!(e.target as HTMLElement).closest('button, a[href], [role="menuitem"]');
+}
+
+function conversations(n: number): string {
+  return n ? `${n} conversation${n === 1 ? '' : 's'} selected` : 'No conversations selected';
+}
+
 function MailApp() {
   const params = useParams();
   const [search] = useSearchParams();
@@ -37,6 +61,7 @@ function MailApp() {
   const location = useLocation();
   const qc = useQueryClient();
   const toast = useToast();
+  const announce = useAnnounce();
   const mailboxParam = params.mailbox ?? 'all';
   const view = params.view ?? 'inbox';
   const threadId = params.threadId ? Number(params.threadId) : null;
@@ -46,11 +71,24 @@ function MailApp() {
   const threads = useThreads(mailboxParam, view, query);
   const list = useMemo(() => threads.data?.pages.flatMap((p) => p.threads) ?? [], [threads.data]);
   const act = useThreadActions();
-  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const viewAction = useViewAction();
+  const [selected, setSelectedIds] = useState<Set<number>>(new Set());
+  // Every conversation in the view, not just the loaded ones (Gmail's "Select all conversations").
+  const [allMatching, setAllMatching] = useState(false);
+  const [progress, setProgress] = useState<BulkProgress | null>(null);
+  const setSelected = useCallback((s: Set<number>) => {
+    setSelectedIds(s);
+    setAllMatching(false);
+  }, []);
+  const pageAllSelected = list.length > 0 && list.every((t) => selected.has(t.id));
+  const hasMore = !!threads.hasNextPage;
+  const wholeViewPossible = hasMore && view !== 'search' && view !== 'scheduled';
+  const { data: matchCount } = useViewCount(mailboxParam, view, wholeViewPossible && (pageAllSelected || allMatching));
   const [focusIndex, setFocusIndex] = useState(0);
   const [drawer, setDrawer] = useState(false);
   const [composers, setComposers] = useState<ComposeState[]>([]);
   const [replyRequest, setReplyRequest] = useState<{ kind: 'reply' | 'replyAll' | 'forward'; nonce: number } | null>(null);
+  const [messageRequest, setMessageRequest] = useState<MessageRequest | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const pending = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   const gPressed = useRef(false);
@@ -58,7 +96,39 @@ function MailApp() {
   useEffect(() => {
     setSelected(new Set());
     setFocusIndex(0);
-  }, [mailboxParam, view, query]);
+  }, [mailboxParam, view, query, setSelected]);
+
+  // The list's keyboard row follows the open conversation, so going back lands on it.
+  useEffect(() => {
+    const i = threadId ? list.findIndex((t) => t.id === threadId) : -1;
+    if (i >= 0) setFocusIndex(i);
+  }, [threadId, list]);
+
+  // Runs an action on the selection. With `whole`, on every conversation in the view, one server
+  // batch at a time with progress shown above the list.
+  const bulkAction = useCallback(
+    (action: Action, opts: ActionOpts = {}, label?: string, whole = allMatching) => {
+      if (whole) {
+        if (progress) {
+          toast.info('Wait for the current action to finish.');
+          return;
+        }
+        setSelected(new Set());
+        setProgress({ verb: BULK_VERBS[action] ?? 'Updating', done: 0, total: matchCount && !matchCount.capped ? matchCount.count : null });
+        viewAction(mailboxParam, view, action, opts, (done) => setProgress((p) => p && { ...p, done }))
+          .then((n) => toast.success(`${label ?? 'Updated'} · ${n.toLocaleString()} conversation${n === 1 ? '' : 's'}`))
+          .catch((e: Error & { done?: number }) => toast.error(`Stopped after ${(e.done ?? 0).toLocaleString()} conversations: ${errorText(e)}`))
+          .finally(() => setProgress(null));
+        return;
+      }
+      if (!selected.size) return;
+      act([...selected], action, opts)
+        .then(() => label && toast.success(label))
+        .catch(() => toast.error('Something went wrong.'));
+      setSelected(new Set());
+    },
+    [allMatching, progress, matchCount, mailboxParam, view, selected, act, viewAction, setSelected, toast],
+  );
 
   const base = `/mail/${mailboxParam}/${view}`;
   const suffix = view === 'search' ? `?q=${encodeURIComponent(query)}` : '';
@@ -225,9 +295,13 @@ function MailApp() {
   // Keyboard shortcuts (Ctrl/⌘ K is in the app shell).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e) || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('[role="dialog"]')) return;
+      if (isTyping(e) || onControl(e) || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('[role="dialog"]')) return;
+      // Letters and symbols can be turned off for screen readers that use them; named keys always work.
+      if (e.key.length === 1 && e.key !== ' ' && !singleKeysOn()) return;
       const focused = list[focusIndex];
       const target = threadId ? [threadId] : selected.size ? [...selected] : focused ? [focused.id] : [];
+      // Actions on the selection go through bulkAction, which also covers "every conversation".
+      const onSelection = !threadId && (allMatching || selected.size > 0);
       if (gPressed.current) {
         gPressed.current = false;
         const map: Record<string, string> = { i: 'inbox', s: 'sent', d: 'drafts', a: 'archive', t: 'trash', p: 'spam', z: 'snoozed' };
@@ -235,6 +309,26 @@ function MailApp() {
         return;
       }
       const leave = () => threadId && navigate(`${base}${suffix}`);
+      const inList = !!(e.target as HTMLElement).closest('[role="listbox"]');
+      // The first move from outside the list lands on its keyboard row, so it is heard before moving on.
+      const enterList = () => {
+        const row = threadId || inList ? null : document.querySelector<HTMLElement>('[role="listbox"] [tabindex="0"]');
+        row?.focus();
+        return !!row;
+      };
+      // Next / previous conversation: the keyboard row in the list, or the one that opens next.
+      const step = (d: 1 | -1) => {
+        if (threadId) {
+          const next = list[list.findIndex((t) => t.id === threadId) + d];
+          if (next) openThread(next);
+          else announce(d > 0 ? 'No more conversations' : 'This is the first conversation');
+        } else if (!enterList()) {
+          const i = Math.min(focusIndex, list.length - 1) + d;
+          if (i >= 0 && i < list.length) setFocusIndex(i);
+          // More rows load as the list scrolls to its end.
+          else if (d < 0 || !hasMore) announce(d > 0 ? 'No more conversations' : 'This is the first conversation');
+        }
+      };
       switch (e.key) {
         case 'c':
           e.preventDefault();
@@ -251,62 +345,99 @@ function MailApp() {
           gPressed.current = true;
           setTimeout(() => (gPressed.current = false), 1200);
           break;
-        case 'j':
+        // As in Gmail: j / k change conversation everywhere; in an open conversation, n / p and
+        // ↑ ↓ Home End move between its messages.
         case 'ArrowDown':
-          if (threadId) {
-            const i = list.findIndex((t) => t.id === threadId);
-            if (list[i + 1]) openThread(list[i + 1]);
-          } else setFocusIndex((i) => Math.min(i + 1, list.length - 1));
+          e.preventDefault();
+          if (threadId) setMessageRequest({ kind: 'next', nonce: Date.now() });
+          else step(1);
+          break;
+        case 'ArrowUp':
+          e.preventDefault();
+          if (threadId) setMessageRequest({ kind: 'prev', nonce: Date.now() });
+          else step(-1);
+          break;
+        case 'j':
+          step(1);
           break;
         case 'k':
-        case 'ArrowUp':
-          if (threadId) {
-            const i = list.findIndex((t) => t.id === threadId);
-            if (i > 0) openThread(list[i - 1]);
-          } else setFocusIndex((i) => Math.max(i - 1, 0));
+          step(-1);
+          break;
+        case 'n':
+          if (threadId) setMessageRequest({ kind: 'next', nonce: Date.now() });
+          break;
+        case 'p':
+          if (threadId) setMessageRequest({ kind: 'prev', nonce: Date.now() });
+          break;
+        case 'Home':
+        case 'End':
+          e.preventDefault();
+          if (threadId) setMessageRequest({ kind: e.key === 'Home' ? 'first' : 'last', nonce: Date.now() });
+          else if (list.length) {
+            enterList();
+            setFocusIndex(e.key === 'Home' ? 0 : list.length - 1);
+          }
           break;
         case 'o':
         case 'Enter':
-          if (!threadId && focused) openThread(focused);
+          if (threadId) setMessageRequest({ kind: 'toggle', nonce: Date.now() });
+          else if (focused) openThread(focused);
           break;
         case 'u':
         case 'Escape':
           if (threadId) navigate(`${base}${suffix}`);
-          else setSelected(new Set());
+          else if (selected.size || allMatching) {
+            setSelected(new Set());
+            announce('Selection cleared');
+          }
           break;
+        // Space selects too, as in any multi-select list; elsewhere it scrolls.
+        case ' ':
         case 'x':
-          if (focused) {
+          if (e.key === ' ') {
+            if (!inList) break;
+            e.preventDefault();
+          }
+          if (focused && !threadId) {
             const n = new Set(selected);
             if (n.has(focused.id)) n.delete(focused.id);
             else n.add(focused.id);
             setSelected(n);
+            announce(conversations(n.size));
           }
           break;
         case 'e':
-          if (target.length) act(target, view === 'archive' ? 'inbox' : 'archive').then(() => toast.success(view === 'archive' ? 'Moved to Inbox' : 'Archived'));
-          setSelected(new Set());
+          if (onSelection) bulkAction(view === 'archive' ? 'inbox' : 'archive', {}, view === 'archive' ? 'Moved to Inbox' : 'Archived');
+          else if (target.length) act(target, view === 'archive' ? 'inbox' : 'archive').then(() => toast.success(view === 'archive' ? 'Moved to Inbox' : 'Archived'));
           leave();
           break;
         case '#':
-          if (target.length) act(target, 'trash').then(() => toast.success('Moved to Trash'));
-          setSelected(new Set());
+          if (onSelection) bulkAction('trash', {}, 'Moved to Trash');
+          else if (target.length) act(target, 'trash').then(() => toast.success('Moved to Trash'));
           leave();
           break;
         case '!':
-          if (target.length) act(target, 'spam').then(() => toast.success('Marked as spam'));
-          setSelected(new Set());
+          if (onSelection) bulkAction('spam', {}, 'Marked as spam');
+          else if (target.length) act(target, 'spam').then(() => toast.success('Marked as spam'));
           leave();
           break;
+        // These change the row in place, with no toast, so they are only spoken.
         case 's': {
           const t = list.find((x) => x.id === target[0]);
-          if (target.length) act(target, t?.starred ? 'unstar' : 'star');
+          if (onSelection) bulkAction(t?.starred ? 'unstar' : 'star');
+          else if (target.length) act(target, t?.starred ? 'unstar' : 'star');
+          if (onSelection || target.length) announce(t?.starred ? 'Unstarred' : 'Starred');
           break;
         }
         case 'I':
-          if (target.length) act(target, 'read');
+          if (onSelection) bulkAction('read');
+          else if (target.length) act(target, 'read');
+          if (onSelection || target.length) announce('Marked as read');
           break;
         case 'U':
-          if (target.length) act(target, 'unread');
+          if (onSelection) bulkAction('unread');
+          else if (target.length) act(target, 'unread');
+          if (onSelection || target.length) announce('Marked as unread');
           break;
         case 'r':
         case 'a':
@@ -320,7 +451,7 @@ function MailApp() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [list, focusIndex, selected, threadId, view, base, suffix, mailboxParam, navigate, openCompose, openThread, act, toast]);
+  }, [list, hasMore, focusIndex, selected, allMatching, threadId, view, base, suffix, mailboxParam, navigate, openCompose, openThread, act, bulkAction, setSelected, toast, announce]);
 
   // The browser tab shows the unread count.
   useEffect(() => {
@@ -367,6 +498,11 @@ function MailApp() {
           setFocusIndex={setFocusIndex}
           selected={selected}
           setSelected={setSelected}
+          allMatching={allMatching}
+          setAllMatching={setAllMatching}
+          matchCount={matchCount ?? null}
+          progress={progress}
+          onBulk={bulkAction}
           onOpen={openThread}
           onSearch={onSearch}
           onMenu={() => setDrawer(true)}
@@ -384,6 +520,7 @@ function MailApp() {
             onSend={onSend}
             onOpenDraft={(s) => openCompose(s)}
             replyRequest={replyRequest}
+            messageRequest={messageRequest}
             nav={nav}
           />
         ) : (

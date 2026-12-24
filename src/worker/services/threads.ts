@@ -124,16 +124,85 @@ function decodeCursor(cursor: string | null | undefined): { t: number; id: numbe
 }
 
 export async function listThreads(db: D1Database, p: ListParams): Promise<{ threads: ThreadSummary[]; nextCursor: string | null }> {
+  const { rows, nextCursor } = await viewPage<ThreadRow>(db, p, COLUMNS);
+  return { threads: await withLabels(db, rows), nextCursor };
+}
+
+// The sort columns are always selected so the next cursor can be built.
+const ID_COLUMNS = 'id, mailbox_id, last_message_at, last_sent_at, snoozed_until';
+
+// One page of a view's thread ids, for actions on every conversation in it (the client calls again
+// with the cursor until it is null, so each request stays small).
+export async function viewThreadIds(db: D1Database, p: ListParams): Promise<{ threads: { id: number; mailboxId: number }[]; nextCursor: string | null }> {
+  if (p.view === 'scheduled') throw badRequest('This view cannot be selected as a whole.');
+  const { rows, nextCursor } = await viewPage<ThreadRow>(db, p, ID_COLUMNS);
+  return { threads: rows.map((r) => ({ id: r.id, mailboxId: r.mailbox_id })), nextCursor };
+}
+
+// How many conversations a view holds, up to `cap` (each mailbox reads at most cap + 1 index rows).
+export async function countView(db: D1Database, p: ListParams, cap = 10_000): Promise<{ count: number; capped: boolean }> {
+  if (!p.mailboxIds.length) return { count: 0, capped: false };
+  let count: number;
+  if (p.view === 'label') {
+    if (!p.labelId) throw badRequest('Missing label.');
+    const r = await first<{ n: number }>(
+      db,
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
+        WHERE tl.label_id = ? AND t.mailbox_id IN (${placeholders(p.mailboxIds.length)}) AND t.folder != 'trash' LIMIT ?)`,
+      p.labelId,
+      ...p.mailboxIds,
+      cap + 1,
+    );
+    count = r?.n ?? 0;
+  } else if (p.view === 'scheduled') {
+    throw badRequest('This view cannot be counted.');
+  } else {
+    const { where } = p.view === 'assigned' ? { where: "assigned_to = ? AND folder != 'trash'" } : viewSql(p.view);
+    const rows = await unionByMailbox<{ n: number }>(db, p.mailboxIds, (m) => ({
+      sql: `SELECT COUNT(*) AS n FROM (SELECT 1 FROM threads WHERE mailbox_id = ? AND ${where} LIMIT ?)`,
+      params: p.view === 'assigned' ? [m, p.userId ?? 0, cap + 1] : [m, cap + 1],
+    }));
+    count = rows.flat().reduce((s, r) => s + r.n, 0);
+  }
+  return { count: Math.min(count, cap), capped: count > cap };
+}
+
+// D1 allows at most 5 terms in one compound SELECT ("too many terms in compound SELECT"), so a
+// per-mailbox UNION ALL runs in groups of 5 mailboxes, one query per group, in parallel. Each
+// group's rows come back as one array; the caller merges them.
+const MAX_COMPOUND_TERMS = 5;
+
+async function unionByMailbox<R>(
+  db: D1Database,
+  mailboxIds: number[],
+  term: (mailboxId: number) => { sql: string; params: (number | string)[] },
+  tail: { sql: string; params: (number | string)[] } = { sql: '', params: [] },
+): Promise<R[][]> {
+  const groups: number[][] = [];
+  for (let i = 0; i < mailboxIds.length; i += MAX_COMPOUND_TERMS) groups.push(mailboxIds.slice(i, i + MAX_COMPOUND_TERMS));
+  return Promise.all(
+    groups.map((g) => {
+      const terms = g.map(term);
+      return all<R>(db, terms.map((x) => x.sql).join(' UNION ALL ') + tail.sql, ...terms.flatMap((x) => x.params), ...tail.params);
+    }),
+  );
+}
+
+async function viewPage<T extends Pick<ThreadRow, 'id' | 'last_message_at' | 'last_sent_at' | 'snoozed_until'>>(
+  db: D1Database,
+  p: ListParams,
+  columns: string,
+): Promise<{ rows: T[]; nextCursor: string | null }> {
   const limit = Math.min(Math.max(p.limit ?? 50, 1), 100);
-  if (!p.mailboxIds.length) return { threads: [], nextCursor: null };
+  if (!p.mailboxIds.length) return { rows: [], nextCursor: null };
   const cursor = decodeCursor(p.cursor);
-  let rows: ThreadRow[];
+  let rows: T[];
 
   if (p.view === 'label') {
     if (!p.labelId) throw badRequest('Missing label.');
-    rows = await all<ThreadRow>(
+    rows = await all<T>(
       db,
-      `SELECT ${COLUMNS.split(', ').map((c) => `t.${c}`).join(', ')} FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
+      `SELECT ${columns.split(', ').map((c) => `t.${c}`).join(', ')} FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
         WHERE tl.label_id = ? AND t.mailbox_id IN (${placeholders(p.mailboxIds.length)}) AND t.folder != 'trash'
           ${cursor ? 'AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.id < ?))' : ''}
         ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`,
@@ -143,36 +212,45 @@ export async function listThreads(db: D1Database, p: ListParams): Promise<{ thre
       limit + 1,
     );
   } else if (p.view === 'scheduled') {
-    const ids = await all<{ thread_id: number }>(
+    // A subquery, not a bound list of ids: D1 allows at most 100 bound parameters per query.
+    rows = await all<T>(
       db,
-      `SELECT DISTINCT thread_id FROM messages WHERE status = 'scheduled' AND mailbox_id IN (${placeholders(p.mailboxIds.length)}) LIMIT 200`,
+      `SELECT ${columns} FROM threads WHERE id IN (
+         SELECT DISTINCT thread_id FROM messages WHERE status = 'scheduled' AND mailbox_id IN (${placeholders(p.mailboxIds.length)}) LIMIT 200
+       ) ${cursor ? 'AND (last_message_at < ? OR (last_message_at = ? AND id < ?))' : ''}
+       ORDER BY last_message_at DESC, id DESC LIMIT ?`,
       ...p.mailboxIds,
+      ...(cursor ? [cursor.t, cursor.t, cursor.id] : []),
+      limit + 1,
     );
-    rows = ids.length
-      ? await all<ThreadRow>(db, `SELECT ${COLUMNS} FROM threads WHERE id IN (${placeholders(ids.length)}) ORDER BY last_message_at DESC`, ...ids.map((i) => i.thread_id))
-      : [];
   } else {
     const { where, sort } = p.view === 'assigned' ? { where: "assigned_to = ? AND folder != 'trash'", sort: 'last_message_at' } : viewSql(p.view);
     // One indexed subquery per mailbox, merged: each reads at most one page.
-    const parts: string[] = [];
-    const params: (number | string)[] = [];
-    for (const m of p.mailboxIds) {
-      parts.push(
-        `SELECT * FROM (SELECT ${COLUMNS} FROM threads WHERE mailbox_id = ? AND ${where}
+    const groups = await unionByMailbox<T>(
+      db,
+      p.mailboxIds,
+      (m) => {
+        const params: (number | string)[] = [m];
+        if (p.view === 'assigned') params.push(p.userId ?? 0);
+        if (cursor) params.push(cursor.t, cursor.t, cursor.id);
+        params.push(limit + 1);
+        return {
+          sql: `SELECT * FROM (SELECT ${columns} FROM threads WHERE mailbox_id = ? AND ${where}
           ${cursor ? `AND (${sort} < ? OR (${sort} = ? AND id < ?))` : ''} ORDER BY ${sort} DESC, id DESC LIMIT ?)`,
-      );
-      params.push(m);
-      if (p.view === 'assigned') params.push(p.userId ?? 0);
-      if (cursor) params.push(cursor.t, cursor.t, cursor.id);
-      params.push(limit + 1);
-    }
-    rows = await all<ThreadRow>(db, `${parts.join(' UNION ALL ')} ORDER BY ${sort} DESC, id DESC LIMIT ?`, ...params, limit + 1);
+          params,
+        };
+      },
+      { sql: ` ORDER BY ${sort} DESC, id DESC LIMIT ?`, params: [limit + 1] },
+    );
+    // Each group is already sorted and limited; merge them the same way.
+    const key = (r: T) => (sort === 'last_sent_at' ? r.last_sent_at : sort === 'snoozed_until' ? r.snoozed_until : r.last_message_at) ?? 0;
+    rows = groups.length === 1 ? groups[0] : groups.flat().sort((a, b) => key(b) - key(a) || b.id - a.id).slice(0, limit + 1);
   }
   const more = rows.length > limit;
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   const sortKey = p.view === 'sent' ? last?.last_sent_at : p.view === 'snoozed' ? last?.snoozed_until : last?.last_message_at;
-  return { threads: await withLabels(db, page), nextCursor: more && last ? `${sortKey}.${last.id}` : null };
+  return { rows: page, nextCursor: more && last ? `${sortKey}.${last.id}` : null };
 }
 
 export async function unreadCounts(db: D1Database, mailboxIds: number[]): Promise<Record<number, Record<string, number>>> {
@@ -470,6 +548,9 @@ export async function deleteBlobs(env: Env, settings: AppSettings, raws: { raw_k
   if (r2.length) await (await storeFor(env, settings, 'r2'))?.delete(r2).catch(() => undefined);
 }
 
+// D1's limit on bound parameters ("?") in one query.
+const MAX_BOUND_PARAMS = 100;
+
 export async function searchThreads(db: D1Database, mailboxIds: number[], query: string, limit = 50): Promise<ThreadSummary[]> {
   if (!mailboxIds.length) return [];
   const p = parseSearch(query);
@@ -543,12 +624,24 @@ export async function searchThreads(db: D1Database, mailboxIds: number[], query:
     ...msgParams,
   );
   if (!hits.length) return [];
-  const rows = await all<ThreadRow>(
-    db,
-    `SELECT ${COLUMNS.split(', ').map((c) => `t.${c}`).join(', ')} FROM threads t WHERE t.id IN (${placeholders(hits.length)}) ${filters.map((f) => `AND ${f}`).join(' ')}`,
-    ...hits.map((h) => h.thread_id),
-    ...params,
-  );
+  // D1 allows at most 100 bound parameters per query, and there can be up to 200 hits: load them
+  // in chunks that leave room for the filter parameters.
+  const ids = hits.map((h) => h.thread_id);
+  const chunk = Math.max(1, MAX_BOUND_PARAMS - params.length);
+  const chunks: number[][] = [];
+  for (let i = 0; i < ids.length; i += chunk) chunks.push(ids.slice(i, i + chunk));
+  const rows = (
+    await Promise.all(
+      chunks.map((c) =>
+        all<ThreadRow>(
+          db,
+          `SELECT ${COLUMNS.split(', ').map((col) => `t.${col}`).join(', ')} FROM threads t WHERE t.id IN (${placeholders(c.length)}) ${filters.map((f) => `AND ${f}`).join(' ')}`,
+          ...c,
+          ...params,
+        ),
+      ),
+    )
+  ).flat();
   const order = new Map(hits.map((h, i) => [h.thread_id, i]));
   rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
   return withLabels(db, rows.slice(0, limit));
