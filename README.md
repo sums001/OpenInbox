@@ -74,7 +74,11 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 - Receive on any domain in your Cloudflare account. Email Routing is set up for you. Domains in your other Cloudflare accounts work too, through a small relay Worker.
 - Send through Resend, Brevo, Mailjet, Cloudflare Email Sending or any SMTP server. When one provider hits its free limit, mail falls back to another.
 - Threads, All Mail, search (`from:` `has:attachment` `before:`), labels, filters, snooze, scheduled and undo send.
-- Command palette and keyboard shortcuts, dark mode, mobile layout.
+- Forwarding: keep the mail here and forward a copy to Gmail or any other address. Cloudflare does the forwarding, so it doesn't use your sending quota. Addresses already verified in Cloudflare show up, and Cloudflare forwarding rules for single addresses (which bypass OpenInbox) can be turned off or moved in, keeping their forward.
+- Command palette and keyboard shortcuts that work with screen readers, dark mode, mobile layout.
+- [Inbox API](API.md): per-user API keys to read, search, organize and send mail from scripts and apps.
+- Push notifications for new mail on phones and desktops, even with OpenInbox closed: **Settings → Theme and notifications**.
+- Optional open and click tracking of all sent mail (one switch in Admin → Settings), with Apple Mail prefetches and link scanners counted apart from people.
 
 **Teams**
 - Unlimited users, with personal and shared inboxes.
@@ -177,7 +181,7 @@ Everything runs inside your own Cloudflare account. There is no OpenInbox server
 </table>
 
 <details>
-<summary>The token's permissions (filled in for you by <a href="https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_routing_rule%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_routing_address%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_sending%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_r2%22%2C%22type%22%3A%22edit%22%7D%5D&amp;name=OpenInbox&amp;accountId=*&amp;zoneId=all">this link</a>)</summary>
+<summary>The token's permissions (filled in for you by <a href="https://dash.cloudflare.com/?to=/:account/api-tokens&amp;permissionGroupKeys=%5B%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%223030687196b94b638145a3953da2b699%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2279b3ec0d10ce4148a8f8bdc0cc5f97f2%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%229c88f9c5bce24ce7af9a958ba9c504db%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22e4589eb09e63436686cd64252a3aebeb%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%225df633d6b41c42bcaf5b4a62b9d14b64%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b89a480218d04ceb98b4fe57ca29dc1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c1fde68c7bcc44588cbb6ddbc16d6480%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%5D&amp;name=OpenInbox">this link</a>)</summary>
 
 | Scope | Permission | Access | |
 | --- | --- | --- | --- |
@@ -201,7 +205,7 @@ Everything runs inside your own Cloudflare account. There is no OpenInbox server
 
 Email Routing hands a domain's mail only to a Worker in that domain's own Cloudflare account. For a domain in another account, OpenInbox installs a small relay Worker there (`openinbox-relay`) that passes each message to OpenInbox over HTTPS. Mail, filters, spam handling and auto-replies work as for any other domain.
 
-- **The token must reach the other account.** The setup link creates a user token for all your accounts and zones, so this needs nothing more. An account token sees only its own account. Then **Admin → Domains → Add a domain** lists the other account's zones with the account's name.
+- **The token must reach the other account.** The default setup link creates an account token, which sees only its own account. Use **My domains are in more than one Cloudflare account** in setup, or **Create a token for all your accounts** on the Cloudflare card in **Admin → Integrations**, instead: it makes a user token for all your accounts and zones. That token can change Workers and DNS in every account you belong to, so use it only if they're all yours. Then **Admin → Domains → Add a domain** lists the other account's zones with the account's name.
 - **The relay calls the app's address**: the **App address** in **Admin → Settings**, or the one setup ran from. Changing it there updates the relays. If one still calls the old address, the domain's checks say so and **Repair** fixes it.
 - **Forwarding** from such a domain is done by the relay in that account, so a forwarding address must be a verified destination in that account too.
 - The web app can't open on `mail.` of such a domain: use a domain in the Worker's own account for that.
@@ -247,6 +251,8 @@ If your copy was created before automatic updates were removed, its workflow sti
 | --- | --- |
 | Mail not arriving or not sending | Start with **Admin → Domains → Check health** and **Admin → Mail flow** |
 | No logo next to my mail | Mail apps show a [BIMI](https://bimigroup.org/) logo only when the domain's DMARC policy is `p=quarantine` or `p=reject`; **Admin → Domains → Sender logo** shows what is missing. Gmail and Apple Mail also need a mark certificate (VMC or CMC). Without one, Gmail may show the photo of a Google Account created for that address |
+| A forwarding address stays **Pending** | Its owner has to click the link in Cloudflare's verification email. If adding the address fails, the API token needs **Account → Email Routing Addresses → Edit** |
+| No push notifications on iPhone or iPad | Safari sends them only to an installed web app (iOS 16.4 or later): tap **Share → Add to Home Screen**, open OpenInbox from the Home Screen, then turn on notifications in **Settings → Theme and notifications**. On Android and desktop browsers they work from the browser itself; check that the site may show notifications |
 | Locked out of the owner account | On the sign-in page, choose **Owner locked out?** and enter the owner email and your recovery key |
 | "A repository with that name already exists" on the Deploy form | An earlier deploy already made that repo. Change **Project name**, or [update](#updating) the existing instance instead |
 
@@ -254,7 +260,6 @@ If your copy was created before automatic updates were removed, its workflow sti
 
 These are planned or in progress and are **not available yet**:
 
-- [ ] **Inbox API:** a REST API with per-user API keys to list, read, search and send mail, so apps, scripts and automations can use your mailboxes.
 - [ ] **AI email writing** with [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/): draft replies, rewrite or shorten text, change tone and summarize long threads, using Workers AI's free daily allowance in your own account.
 - [ ] **Webhooks** for incoming mail.
 

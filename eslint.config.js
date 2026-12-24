@@ -24,7 +24,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['src/worker/cloudflare/relay-worker.js'],
+    files: ['src/web/public/sw.js', 'src/worker/cloudflare/relay-worker.js'],
     languageOptions: { globals: globals.serviceworker },
   },
   {

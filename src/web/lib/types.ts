@@ -9,6 +9,8 @@ export interface Address {
 export interface Session {
   setupComplete: boolean;
   instanceName: string;
+  logoUrl: string | null;
+  faviconUrl: string | null;
   version: string;
   storageMode: 'text' | 'r2';
   remoteImages: 'block' | 'allow';
@@ -61,6 +63,8 @@ export interface ThreadSummary {
   snoozedUntil: number | null;
   assignedTo: number | null;
   labels: number[];
+  // Sent view only: the latest sent message's status, and whether a person opened it.
+  sent?: { status: string; opened: boolean };
 }
 
 export interface Attachment {
@@ -100,6 +104,30 @@ export interface Message {
   sendAt: number | null;
   messageId: string | null;
   attachments: Attachment[];
+  tracking: TrackingSummary | null;
+}
+
+// Opens and clicks of a sent message. "opened" and "clicked" count people (directly or through a
+// mail provider's image proxy); machine counts are Apple Mail prefetches and scanners.
+export interface TrackingSummary {
+  opened: number;
+  firstOpenedAt: number | null;
+  lastOpenedAt: number | null;
+  machineOpens: number;
+  clicked: number;
+  firstClickedAt: number | null;
+  machineClicks: number;
+  links: { url: string; clicks: number }[];
+}
+
+export interface TrackingEvent {
+  kind: 'open' | 'click';
+  source: 'human' | 'proxy' | 'apple' | 'scanner';
+  url: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  country: string | null;
+  at: number;
 }
 
 export interface ThreadDetail {
@@ -254,7 +282,7 @@ export interface Overview {
     messages: number;
   };
   counts: { users: number; mailboxes: number; aliases: number; domains: number; providers: number };
-  problems: { unparsed: number; failed: number; scheduled: number; domainErrors: number; providerErrors: number };
+  problems: { unparsed: number; failed: number; scheduled: number; domainErrors: number; domainSendingErrors: number; providerErrors: number };
   domains: { id: number; name: string; status: string; sendingVerified: boolean; appHostname: string | null; catchAll: boolean; health: { key: string; status: string }[] }[];
   providers: { id: number; type: ProviderType; name: string; status: string; isDefault: boolean; lastError: string | null; dailyLimit: number | null; monthlyLimit: number | null; usedToday: number; usedMonth: number }[];
   checklist: { id: string; label: string; done: boolean; href: string; optional?: boolean }[];

@@ -1,6 +1,6 @@
 // Request validation shared by the Worker (enforced) and the web app (form hints).
 import { z } from 'zod';
-import { LABEL_COLORS, PROVIDER_TYPES } from './constants';
+import { API_SCOPES, LABEL_COLORS, PROVIDER_TYPES } from './constants';
 
 export const address = z.object({ name: z.string().max(200).default(''), address: z.string().trim().min(3).max(254) });
 const id = z.coerce.number().int().positive();
@@ -113,20 +113,44 @@ export const providerPatchSchema = z.object({
   priority: z.number().int().min(0).max(1000).optional(),
 });
 
+const bucketName = z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.');
 export const r2Schema = z.object({
-  bucket: z.string().trim().min(3).max(63).regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/, 'Bucket names use lowercase letters, digits and dashes.'),
+  bucket: bucketName,
   accessKeyId: z.string().trim().min(10).max(200),
   secretAccessKey: z.string().trim().min(10).max(200),
 });
+export const r2BucketSchema = z.object({ bucket: bucketName });
+
+// A branding asset: an https: URL, or a path on this app ("/x", but not "//host" or "/\host").
+function isBrandingUrl(v: string): boolean {
+  if (v.startsWith('/')) return !v.startsWith('//') && !v.startsWith('/\\');
+  try {
+    return new URL(v).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+// '' or null clears the setting; a missing field stays missing so saving other settings leaves it alone.
+const brandingUrl = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || isBrandingUrl(v), { message: 'Use an https:// URL or a path starting with /' })
+  .transform((v) => (v === '' ? null : v))
+  .nullable()
+  .optional();
 
 export const settingsSchema = z.object({
   instanceName: z.string().trim().min(1).max(60).optional(),
+  logoUrl: brandingUrl,
+  faviconUrl: brandingUrl,
   maxInboundMb: z.number().int().min(1).max(25).optional(),
   trashRetentionDays: z.number().int().min(1).max(3650).optional(),
   spamRetentionDays: z.number().int().min(1).max(3650).optional(),
   spamPolicy: z.enum(['spam', 'reject', 'off']).optional(),
   remoteImages: z.enum(['block', 'allow']).optional(),
   senderLogos: z.enum(['off', 'on']).optional(),
+  tracking: z.enum(['off', 'on']).optional(),
   appUrl: z.string().trim().url().max(200).optional(),
 });
 
@@ -195,4 +219,101 @@ export const filterSchema = z.object({
 export const noteSchema = z.object({ body: z.string().trim().min(1).max(5000) });
 export const blockSchema = z.object({ pattern: z.string().trim().min(3).max(254), mailboxId: id.nullable().optional() });
 export const destinationSchema = z.object({ email: z.string().trim().email().max(254) });
+export const forwardRuleSchema = z.object({ domainId: id, ruleId: z.string().trim().min(1).max(64), enabled: z.boolean().optional() });
 export const trustedSenderSchema = z.object({ pattern: z.string().trim().min(3).max(254) });
+
+// Connecting a phone (services/devices.ts).
+export const pairClaimSchema = z
+  .object({
+    code: z.string().trim().min(20).max(100).optional(),
+    shortCode: z.string().trim().min(8).max(12).optional(),
+    name: z.string().trim().min(1).max(60),
+    platform: z.enum(['android', 'ios', 'web', 'other']).default('other'),
+  })
+  .refine((x) => !!x.code !== !!x.shortCode, 'Send either the code from the QR code or the short code.');
+export const pairCollectSchema = z.object({ secret: z.string().trim().min(20).max(100) });
+// An Expo push token for new-mail alerts on a connected phone; null turns them off.
+export const devicePushSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .regex(/^Expo(nent)?PushToken\[[A-Za-z0-9_-]{10,200}\]$/, 'That is not an Expo push token.')
+    .nullable(),
+});
+export const pairDecisionSchema = z.object({ allow: z.boolean(), admin: z.boolean().default(false) });
+export const deviceUpdateSchema = z.object({ admin: z.boolean() });
+
+export const apiKeySchema = z.object({
+  // A key outlives sessions, so creating one asks for the password again.
+  password: z.string().min(1, 'Enter your password.').max(256),
+  name: z.string().trim().min(1, 'Name the key, e.g. the app that uses it.').max(60),
+  scopes: z.array(z.enum(API_SCOPES)).min(1, 'Choose at least one permission.').max(API_SCOPES.length),
+  mailboxIds: z.array(id).max(100).nullable().default(null),
+  expiresInDays: z.number().int().min(1).max(3650).nullable().default(null),
+});
+
+// Recipients as "ann@example.com" or { name, address }.
+const recipient = z.union([z.string().trim().min(3).max(254).transform((a) => ({ name: '', address: a })), address]);
+
+export const apiSendSchema = z
+  .object({
+    from: z.string().trim().min(3).max(254),
+    to: z.array(recipient).min(1, 'Add at least one recipient.').max(100),
+    cc: z.array(recipient).max(100).default([]),
+    bcc: z.array(recipient).max(100).default([]),
+    subject: z.string().max(998).default(''),
+    text: z.string().max(1_500_000).optional(),
+    html: z.string().max(1_500_000).optional(),
+    inReplyTo: id.optional(),
+    sendAt: z.union([z.number().int().positive(), z.iso.datetime({ offset: true })]).optional(),
+    attachments: z
+      .array(z.object({ filename: z.string().trim().min(1).max(200), contentType: z.string().trim().max(100).default('application/octet-stream'), content: z.string().max(28_000_000) }))
+      .max(10)
+      .default([]),
+  })
+  .refine((m) => !!(m.text?.trim() || m.html?.trim()), { message: 'Give the message a text or html body.', path: ['text'] });
+
+// 'delete' is for good, and only for conversations already in Trash or Spam.
+const apiThreadAction = z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'spam', 'notspam', 'trash', 'delete', 'snooze', 'unsnooze', 'label', 'unlabel']);
+export const apiThreadActionSchema = threadActionSchema.extend({ action: apiThreadAction }).omit({ userId: true });
+
+// An action on every conversation in a view, one batch per request: "select all", "empty Trash".
+export const apiViewActionSchema = z.object({
+  mailbox: z.union([z.literal('all'), id]).default('all'),
+  view: z.enum(['inbox', 'sent', 'drafts', 'starred', 'snoozed', 'archive', 'allmail', 'spam', 'trash']),
+  cursor: z.string().max(64).nullable().optional(),
+  action: apiThreadAction,
+  labelId: id.optional(),
+  until: z.number().int().optional(),
+});
+
+// The push services browsers subscribe with. The Worker POSTs to a subscription's endpoint, so
+// it only accepts these hosts: anything else would let a user make the Worker call any URL.
+const PUSH_HOSTS = ['fcm.googleapis.com', 'web.push.apple.com'];
+const PUSH_HOST_SUFFIXES = ['.push.services.mozilla.com', '.notify.windows.com'];
+
+export function isPushEndpoint(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' || url.port || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  return PUSH_HOSTS.includes(host) || PUSH_HOST_SUFFIXES.some((s) => host.endsWith(s));
+}
+
+const pushEndpoint = z.string().trim().max(1000).refine(isPushEndpoint, 'Not a push service this server can send to.');
+
+export const pushSubscriptionSchema = z.object({
+  endpoint: pushEndpoint,
+  // base64url, unpadded: an uncompressed P-256 point (65 bytes, 0x04 first) and a 16-byte secret.
+  p256dh: z.string().trim().transform((s) => s.replace(/=+$/, '')).pipe(z.string().regex(/^B[\w-]{86}$/, 'Not a P-256 public key.')),
+  auth: z.string().trim().transform((s) => s.replace(/=+$/, '')).pipe(z.string().regex(/^[\w-]{22}$/, 'Not a 16-byte secret.')),
+});
+
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z.string().trim().max(1000),
+});
+
