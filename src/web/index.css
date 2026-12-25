@@ -119,6 +119,12 @@
   --header-h: 3rem;
 }
 
+@media (max-width: 767.98px) {
+  :root {
+    --header-h: 3.25rem;
+  }
+}
+
 @media (min-width: 768px) {
   html,
   body,

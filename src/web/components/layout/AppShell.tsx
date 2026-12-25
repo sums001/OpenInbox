@@ -61,9 +61,10 @@ export function AppShell() {
   const nav = (to: string, label: string, Icon: typeof Inbox) => (
     <NavLink
       to={to}
+      aria-label={label}
       className={({ isActive }) =>
         cn(
-          'flex h-7 items-center gap-[7px] rounded-[7px] px-2.5 text-[13px] font-medium transition-colors [&>svg]:h-[15px] [&>svg]:w-[15px]',
+          'flex h-11 w-11 items-center justify-center gap-[7px] rounded-[10px] text-sm font-medium transition-colors sm:h-10 sm:w-auto sm:px-3 md:h-7 md:rounded-[7px] md:px-2.5 md:text-[13px] [&>svg]:h-5 [&>svg]:w-5 md:[&>svg]:h-[15px] md:[&>svg]:w-[15px]',
           isActive ? 'bg-surface-2 text-fg [&>svg]:text-muted' : 'text-muted hover:text-fg',
         )
       }
@@ -81,12 +82,16 @@ export function AppShell() {
 
   return (
     <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
-      <header className="flex h-[calc(var(--header-h)+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-border bg-bg pt-[env(safe-area-inset-top)] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.875rem,env(safe-area-inset-left))] max-md:fixed max-md:inset-x-0 max-md:top-0 max-md:z-20 sm:gap-5">
-        <NavLink to="/" className="flex items-center gap-[9px] md:w-[230px]">
-          <LogoMark size={22} />
+      <header className="flex h-[calc(var(--header-h)+env(safe-area-inset-top))] shrink-0 items-center gap-1.5 border-b border-border bg-bg pt-[env(safe-area-inset-top)] pr-[max(0.5rem,env(safe-area-inset-right))] pl-[max(0.5rem,env(safe-area-inset-left))] max-md:fixed max-md:inset-x-0 max-md:top-0 max-md:z-20 sm:gap-5 md:pr-[max(0.75rem,env(safe-area-inset-right))] md:pl-[max(0.875rem,env(safe-area-inset-left))]">
+        <NavLink
+          to="/"
+          aria-label={session?.instanceName ?? 'OpenInbox'}
+          className="flex h-11 w-11 shrink-0 items-center justify-center gap-[9px] rounded-[10px] md:h-auto md:w-[230px] md:justify-start md:rounded-none"
+        >
+          <LogoMark size={22} className="h-[26px] w-[26px] md:h-[22px] md:w-[22px]" />
           <span className="hidden truncate text-sm font-semibold tracking-[-0.01em] md:inline">{session?.instanceName ?? 'OpenInbox'}</span>
         </NavLink>
-        <nav className="flex items-center gap-0.5">
+        <nav className="flex items-center gap-1 md:gap-0.5">
           {nav('/mail', 'Mail', Inbox)}
           {isAdmin && nav('/admin', 'Admin', LayoutGrid)}
         </nav>
@@ -103,8 +108,15 @@ export function AppShell() {
         <Menu
           className="w-[264px]"
           trigger={({ onClick, open }) => (
-            <button type="button" onClick={onClick} className={cn('rounded-full transition-shadow', open && 'ring-2 ring-[var(--ring)] ring-offset-2 ring-offset-bg')} aria-label="Account menu">
-              <Avatar name={user?.name ?? ''} address={user?.email ?? ''} size={30} />
+            <button type="button" onClick={onClick} className="grid h-11 w-11 place-items-center rounded-full md:h-auto md:w-auto" aria-label="Account menu">
+              <span className={cn('rounded-full transition-shadow', open && 'ring-2 ring-[var(--ring)] ring-offset-2 ring-offset-bg')}>
+                <span className="md:hidden">
+                  <Avatar name={user?.name ?? ''} address={user?.email ?? ''} size={34} />
+                </span>
+                <span className="hidden md:block">
+                  <Avatar name={user?.name ?? ''} address={user?.email ?? ''} size={30} />
+                </span>
+              </span>
             </button>
           )}
         >
