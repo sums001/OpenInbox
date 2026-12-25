@@ -278,7 +278,7 @@ export function ThreadView({
   });
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex flex-1 flex-col md:h-full md:min-h-0">
       {/* Desktop toolbar */}
       <div className="hidden h-12 shrink-0 items-center gap-0.5 border-b border-border px-3 md:flex">
         <IconButton label="Back" shortcut="U" onClick={onBack} icon={<ArrowLeft />} />
@@ -325,7 +325,7 @@ export function ThreadView({
       </div>
 
       {/* Mobile toolbar: 44px targets, the rest in More */}
-      <div className="flex shrink-0 items-center border-b border-border px-2 py-1 md:hidden">
+      <div className="sticky top-[calc(var(--header-h)+env(safe-area-inset-top))] z-10 flex shrink-0 items-center border-b border-border bg-bg px-2 py-1 md:hidden">
         <IconButton label="Back" onClick={onBack} icon={<ArrowLeft className="text-fg" />} className={mobileIcon} />
         <div className="flex-1" />
         {archiveButton(mobileIcon)}
@@ -358,7 +358,7 @@ export function ThreadView({
         </Menu>
       </div>
 
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="scroll-thin flex-1 md:min-h-0 md:overflow-y-auto">
         <div className="mx-auto flex max-w-[860px] flex-col gap-3 px-3.5 pt-[18px] pb-10 md:px-9 md:pt-7">
           <div className="px-1 pb-2 md:px-0.5">
             <h1 ref={heading} tabIndex={-1} className="text-xl leading-[1.3] font-semibold tracking-[-0.02em] break-words text-pretty outline-none md:text-[22px]">
@@ -476,7 +476,7 @@ export function ThreadView({
 
       {/* Mobile reply bar */}
       {!compose && data.canSend && last && (
-        <div className="grid shrink-0 grid-cols-3 gap-2 border-t border-border bg-surface px-3.5 pt-2.5 pb-[max(env(safe-area-inset-bottom),10px)] md:hidden">
+        <div className="sticky bottom-0 z-10 grid shrink-0 grid-cols-3 gap-2 border-t border-border bg-surface px-3.5 pt-2.5 pb-[max(env(safe-area-inset-bottom),10px)] md:hidden">
           <Button variant="primary" size="lg" className="justify-center" icon={<Reply className="h-4 w-4" />} onClick={() => startReply(last, 'reply')}>
             Reply
           </Button>

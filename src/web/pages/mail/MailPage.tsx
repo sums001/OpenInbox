@@ -476,13 +476,13 @@ function MailApp() {
       : undefined;
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex flex-1 md:h-full md:min-h-0">
       {/* Sidebar: drawer on mobile */}
       <div className={cn('fixed inset-0 z-30 bg-scrim md:hidden', drawer ? 'block animate-fade-in' : 'hidden')} onClick={() => setDrawer(false)} />
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-40 w-[304px] bg-bg shadow-pop transition-transform md:static md:z-auto md:w-64 md:translate-x-0 md:border-r md:border-border md:shadow-none',
-          drawer ? 'translate-x-0' : '-translate-x-full',
+          'fixed inset-y-0 left-0 z-40 w-[304px] bg-bg shadow-pop transition-[transform,visibility] max-md:pt-[env(safe-area-inset-top)] max-md:pl-[env(safe-area-inset-left)] md:static md:z-auto md:w-64 md:translate-x-0 md:border-r md:border-border md:shadow-none',
+          drawer ? 'translate-x-0' : '-translate-x-full max-md:pointer-events-none max-md:invisible',
         )}
       >
         <MailSidebar mailboxes={mailboxes} current={mailboxParam} view={view} onCompose={() => { setDrawer(false); openCompose(); }} onNavigate={() => setDrawer(false)} onClose={() => setDrawer(false)} />
@@ -510,7 +510,7 @@ function MailApp() {
           searchRef={searchRef}
         />
       </section>
-      <section className={cn('min-h-0 min-w-0 flex-1', threadId ? 'block' : 'hidden md:block')}>
+      <section className={cn('min-h-0 min-w-0 flex-1', threadId ? 'flex flex-col md:block' : 'hidden md:block')}>
         {threadId ? (
           <ThreadView
             key={threadId}
