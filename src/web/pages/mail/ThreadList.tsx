@@ -177,7 +177,7 @@ export function ThreadList({
   const emptyCount = q.hasNextPage ? total : list.length.toLocaleString();
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex flex-1 flex-col md:h-full md:min-h-0">
       <div className="relative shrink-0 px-3 pt-2.5 pb-2 max-md:pt-2">
         <form
           onSubmit={(e) => {
@@ -371,7 +371,7 @@ export function ThreadList({
         </div>
       )}
 
-      <div ref={container} className="scroll-thin min-h-0 flex-1 overflow-y-auto max-md:border-t max-md:border-border">
+      <div ref={container} className="scroll-thin flex-1 max-md:border-t max-md:border-border max-md:pb-[env(safe-area-inset-bottom)] md:min-h-0 md:overflow-y-auto">
         {q.isLoading ? (
           <div>
             {['38%,72%,88%', '30%,64%,80%', '44%,58%,92%', '26%,70%,76%', '40%,52%,84%', '34%,66%,90%', '28%,60%,78%', '42%,74%,86%'].map((w) => {

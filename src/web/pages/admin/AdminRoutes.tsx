@@ -30,7 +30,7 @@ function AdminLayout() {
   const list = o ? problemList(o.problems) : [];
   const problems = problemTotal(list);
   return (
-    <div className="flex h-full min-h-0 flex-col md:flex-row">
+    <div className="flex flex-1 flex-col md:h-full md:min-h-0 md:flex-row">
       <aside className="flex shrink-0 flex-col border-b border-border md:w-[232px] md:border-r md:border-b-0">
         <nav className="scroll-thin flex gap-px overflow-x-auto p-2 md:flex-col md:px-2.5 md:py-3.5">
           <div className="hidden h-[26px] items-center px-2.5 text-[11.5px] font-medium text-faint md:flex">Admin</div>
@@ -71,7 +71,7 @@ function AdminLayout() {
           </span>
         </div>
       </aside>
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="scroll-thin flex-1 md:min-h-0 md:overflow-y-auto">
         <div className="mx-auto max-w-[1080px] px-4 pt-6 pb-12 sm:px-8 lg:px-12 lg:pt-8">
           <Outlet />
         </div>

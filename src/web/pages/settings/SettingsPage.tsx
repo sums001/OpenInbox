@@ -42,7 +42,7 @@ export default function SettingsPage() {
   );
   const heading = (label: string, first?: boolean) => <div className={cn('hidden h-[26px] items-center px-2.5 text-[11.5px] font-medium text-faint md:flex', !first && 'md:mt-3')}>{label}</div>;
   return (
-    <div className="flex h-full min-h-0 flex-col md:flex-row">
+    <div className="flex flex-1 flex-col md:h-full md:min-h-0 md:flex-row">
       <aside className="shrink-0 border-b border-border md:w-[232px] md:border-r md:border-b-0">
         <nav className="scroll-thin flex gap-px overflow-x-auto p-2 md:flex-col md:px-2.5 md:py-3.5">
           {heading('Account', true)}
@@ -51,7 +51,7 @@ export default function SettingsPage() {
           {MAIL_SECTIONS.map((m) => link(m.id, m.label, MAIL_ICONS[m.id], search))}
         </nav>
       </aside>
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="scroll-thin flex-1 md:min-h-0 md:overflow-y-auto">
         <div className="mx-auto max-w-3xl px-4 pt-6 pb-12 sm:px-8 lg:pt-8">
           <Routes>
             {ACCOUNT.map((a) => (

@@ -115,10 +115,22 @@
   --font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
-html,
-body,
-#root {
-  height: 100%;
+:root {
+  --header-h: 3rem;
+}
+
+@media (min-width: 768px) {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+}
+
+@media (display-mode: standalone) and (max-width: 767.98px) {
+  body {
+    min-height: calc(100dvh + 1px);
+  }
 }
 
 body {

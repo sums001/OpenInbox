@@ -80,8 +80,8 @@ export function AppShell() {
   ];
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-bg pr-3 pl-3.5 sm:gap-5">
+    <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
+      <header className="flex h-[calc(var(--header-h)+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-border bg-bg pt-[env(safe-area-inset-top)] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.875rem,env(safe-area-inset-left))] max-md:fixed max-md:inset-x-0 max-md:top-0 max-md:z-20 sm:gap-5">
         <NavLink to="/" className="flex items-center gap-[9px] md:w-[230px]">
           <LogoMark size={22} />
           <span className="hidden truncate text-sm font-semibold tracking-[-0.01em] md:inline">{session?.instanceName ?? 'OpenInbox'}</span>
@@ -139,7 +139,7 @@ export function AppShell() {
           <div className="px-2 pt-1.5 pb-1 text-[11px] text-faint">OpenInbox {session?.version}</div>
         </Menu>
       </header>
-      <main className="min-h-0 flex-1">
+      <main className="flex min-h-0 flex-1 flex-col pt-[calc(var(--header-h)+env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:block md:pt-0">
         <Outlet />
       </main>
 
