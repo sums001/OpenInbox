@@ -14,6 +14,7 @@ import { AppShell } from './components/layout/AppShell';
 
 // Larger areas load on demand (the mail client pulls in the rich text editor).
 const MailPage = lazy(() => import('./pages/mail/MailPage'));
+const CalendarPage = lazy(() => import('./pages/calendar/CalendarPage'));
 const AdminRoutes = lazy(() => import('./pages/admin/AdminRoutes'));
 const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
 
@@ -74,6 +75,7 @@ export function App() {
       <Routes>
         <Route element={<AppShell />}>
           <Route path="/mail/*" element={<MailPage />} />
+          <Route path="/calendar/*" element={<CalendarPage />} />
           {isAdmin && <Route path="/admin/*" element={<AdminRoutes />} />}
           <Route path="/settings/*" element={<SettingsPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />

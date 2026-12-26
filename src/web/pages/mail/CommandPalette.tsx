@@ -8,7 +8,9 @@ import {
   ArrowDown,
   ArrowUp,
   AtSign,
+  Calendar,
   CalendarClock,
+  CalendarPlus,
   CornerDownLeft,
   FileText,
   Globe,
@@ -67,6 +69,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const inMail = location.pathname.startsWith('/mail');
+  const inCalendar = location.pathname.startsWith('/calendar');
   const currentBox = /^\/mail\/([^/]+)/.exec(location.pathname)?.[1] ?? 'all';
 
   useEffect(() => {
@@ -79,7 +82,9 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     const multi = mailboxes.length > 1;
     const out: Item[] = [
       { id: 'compose', label: 'Compose', group: 'Actions', icon: <SquarePen />, keys: ['C'], run: mailEvent('oi:compose', '/mail/all/inbox?compose') },
+      { id: 'calendar-new', label: 'New calendar event', group: 'Actions', icon: <CalendarPlus />, run: () => (inCalendar ? window.dispatchEvent(new CustomEvent('oi:calendar-new')) : navigate('/calendar?new=1')) },
       { id: 'search', label: 'Search mail', group: 'Actions', icon: <Search />, keys: ['/'], run: mailEvent('oi:search', '/mail/all/inbox') },
+      { id: 'go-calendar', label: 'Calendar', group: 'Go to', icon: <Calendar />, run: go('/calendar') },
       ...FOLDER_ITEMS.map(([v, label, icon, keys]) => ({ id: `go-${v}`, label, group: 'Go to', icon, keys, run: go(`/mail/${inMail ? currentBox : 'all'}/${v}`) })),
       ...(multi ? mailboxes.map((m) => ({ id: `mb-${m.id}`, label: m.address, group: 'Switch inbox', icon: m.kind === 'shared' ? <UsersRound /> : <AtSign />, run: go(`/mail/${m.id}/inbox`) })) : []),
       ...mailboxes.flatMap((m) =>
@@ -108,7 +113,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       for (const [path, label, icon] of admin) out.push({ id: `admin${path}`, label, group: 'Admin', icon, run: go(`/admin${path}`) });
     }
     return out;
-  }, [mailboxes, isAdmin, navigate, inMail, currentBox]);
+  }, [mailboxes, isAdmin, navigate, inMail, inCalendar, currentBox]);
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
