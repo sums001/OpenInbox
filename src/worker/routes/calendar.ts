@@ -9,9 +9,12 @@ import {
   calendarEventCreateSchema,
   calendarEventPatchSchema,
   calendarPatchSchema,
+  calendarShareCreateSchema,
+  calendarSharePatchSchema,
 } from '../../shared/schemas';
 import { createCalendar, deleteCalendar, listCalendarsForUser, updateCalendar } from '../services/calendars';
 import { createEvent, deleteEvent, listEventsForRange, updateEvent } from '../services/calendar-events';
+import { addShare, listShares, removeShare, updateShare } from '../services/calendar-shares';
 
 function parseTimeQuery(raw: string | undefined, name: string): number {
   if (!raw) throw badRequest(`Missing ${name} query parameter.`);
@@ -46,6 +49,52 @@ calendar.delete('/calendars/:id', async (c) => {
   const user = currentUser(c);
   const id = intParam(c, 'id');
   await deleteCalendar(c.env.DB, user.id, id);
+  return c.json({ ok: true });
+});
+
+calendar.get('/calendars/:id/shares', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  return c.json({ shares: await listShares(c.env.DB, user.id, id) });
+});
+
+calendar.post('/calendars/:id/shares', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const input = await body(c, calendarShareCreateSchema);
+  return c.json(await addShare(c.env.DB, user.id, id, input), 201);
+});
+
+calendar.patch('/calendars/:id/shares', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const input = await body(c, calendarSharePatchSchema);
+  return c.json(await updateShare(c.env.DB, user.id, id, input));
+});
+
+calendar.patch('/calendars/:id/shares/:shareId', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const shareId = intParam(c, 'shareId');
+  const input = await body(c, calendarSharePatchSchema);
+  return c.json(await updateShare(c.env.DB, user.id, id, { ...input, shareId }));
+});
+
+calendar.delete('/calendars/:id/shares', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const q = c.req.query('shareId');
+  const shareId = q ? Number(q) : undefined;
+  if (q && (!Number.isSafeInteger(shareId) || shareId! <= 0)) throw badRequest('Invalid shareId.');
+  await removeShare(c.env.DB, user.id, id, shareId);
+  return c.json({ ok: true });
+});
+
+calendar.delete('/calendars/:id/shares/:shareId', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const shareId = intParam(c, 'shareId');
+  await removeShare(c.env.DB, user.id, id, shareId);
   return c.json({ ok: true });
 });
 

@@ -1,11 +1,12 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { del, errorText, get, patch, post } from '../../lib/api';
 import { useToast } from '../../components/ui/overlay';
-import type { CalendarOccurrence, CalendarRecord, CalendarSubscriptionRecord } from './types';
+import type { CalendarOccurrence, CalendarRecord, CalendarShareRecord, CalendarSubscriptionRecord } from './types';
 
 export const CALENDAR_KEYS = {
   all: ['calendar'] as const,
   calendars: ['calendar', 'calendars'] as const,
+  shares: (calendarId: number) => ['calendar', 'shares', calendarId] as const,
   events: (startMs: number, endMs: number) => ['calendar', 'events', startMs, endMs] as const,
 };
 
@@ -150,6 +151,66 @@ export function useDeleteEvent() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
       toast.success('Event deleted');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useCalendarShares(calendarId: number | null) {
+  return useQuery({
+    queryKey: CALENDAR_KEYS.shares(calendarId ?? 0),
+    queryFn: ({ signal }) => get<{ shares: CalendarShareRecord[] }>(`/calendar/calendars/${calendarId}/shares`, signal),
+    enabled: !!calendarId,
+  });
+}
+
+export function useAddCalendarShare() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ calendarId, email, permission }: { calendarId: number; email: string; permission: 'read' | 'write' }) =>
+      post<CalendarShareRecord>(`/calendar/calendars/${calendarId}/shares`, { email, permission }),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.shares(vars.calendarId) });
+      toast.success('Calendar shared');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useUpdateCalendarShare() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({
+      calendarId,
+      payload,
+    }: {
+      calendarId: number;
+      payload: { shareId?: number; permission?: 'read' | 'write'; isVisible?: boolean; colorOverride?: string | null };
+    }) => patch(`/calendar/calendars/${calendarId}/shares`, payload),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.shares(vars.calendarId) });
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      if (vars.payload.permission) toast.success('Permission updated');
+      else if (vars.payload.colorOverride !== undefined) toast.success('Color updated');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useRemoveCalendarShare() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ calendarId, shareId }: { calendarId: number; shareId?: number }) =>
+      del(shareId ? `/calendar/calendars/${calendarId}/shares/${shareId}` : `/calendar/calendars/${calendarId}/shares`),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.shares(vars.calendarId) });
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      toast.success(vars.shareId ? 'Collaborator removed' : 'Shared calendar removed');
     },
     onError: (e) => toast.error(errorText(e)),
   });

@@ -14,8 +14,10 @@ import {
   EventFormModal,
   EventQuickView,
   occurrenceToFormValues,
+  SharedColorModal,
   SubscriptionFormModal,
 } from './CalendarModals';
+import { ShareCalendarModal } from './ShareCalendarModal';
 import { CalendarSidebar } from './CalendarSidebar';
 import {
   addPeriod,
@@ -35,8 +37,10 @@ import {
   useCreateEvent,
   useDeleteCalendar,
   useDeleteEvent,
+  useRemoveCalendarShare,
   useToggleCalendarVisibility,
   useUpdateCalendar,
+  useUpdateCalendarShare,
   useUpdateEvent,
 } from './data';
 import { MonthView } from './MonthView';
@@ -74,6 +78,9 @@ export default function CalendarPage() {
   const [eventModal, setEventModal] = useState<{ open: boolean; mode: 'create' | 'edit'; eventId: number | null; initial: EventFormValues } | null>(null);
   const [calModal, setCalModal] = useState<{ open: boolean; calendar: CalendarRecord | null }>({ open: false, calendar: null });
   const [deletingCal, setDeletingCal] = useState<CalendarRecord | null>(null);
+  const [sharingCal, setSharingCal] = useState<CalendarRecord | null>(null);
+  const [coloringSharedCal, setColoringSharedCal] = useState<CalendarRecord | null>(null);
+  const [leavingSharedCal, setLeavingSharedCal] = useState<CalendarRecord | null>(null);
   const [subModal, setSubModal] = useState<{ open: boolean; subscription: CalendarSubscriptionRecord | null }>({ open: false, subscription: null });
   const [deletingSub, setDeletingSub] = useState<CalendarSubscriptionRecord | null>(null);
 
@@ -93,6 +100,8 @@ export default function CalendarPage() {
   const createEvent = useCreateEvent();
   const updateEvent = useUpdateEvent();
   const deleteEvent = useDeleteEvent();
+  const updateShare = useUpdateCalendarShare();
+  const removeShare = useRemoveCalendarShare();
 
   const calendars = useMemo(() => calendarsQuery.data?.calendars ?? [], [calendarsQuery.data]);
   const subscriptions = useMemo(() => calendarsQuery.data?.subscriptions ?? [], [calendarsQuery.data]);
@@ -165,7 +174,7 @@ export default function CalendarPage() {
 
   // Keyboard shortcuts.
   useEffect(() => {
-    const anyModal = !!eventModal?.open || !!selectedEvent || !!overflowDay || calModal.open || !!deletingCal || subModal.open || !!deletingSub;
+    const anyModal = !!eventModal?.open || !!selectedEvent || !!overflowDay || calModal.open || !!deletingCal || !!sharingCal || !!coloringSharedCal || !!leavingSharedCal || subModal.open || !!deletingSub;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (drawer && !anyModal) setDrawer(false);
@@ -204,7 +213,7 @@ export default function CalendarPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, setView, openNewEvent, drawer, eventModal, selectedEvent, overflowDay, calModal.open, deletingCal, subModal.open, deletingSub]);
+  }, [view, setView, openNewEvent, drawer, eventModal, selectedEvent, overflowDay, calModal.open, deletingCal, sharingCal, coloringSharedCal, leavingSharedCal, subModal.open, deletingSub]);
 
   if (calendarsQuery.isLoading) return <PageSpinner />;
 
@@ -249,7 +258,10 @@ export default function CalendarPage() {
           onNewCalendar={() => setCalModal({ open: true, calendar: null })}
           onEditCalendar={(cal) => setCalModal({ open: true, calendar: cal })}
           onSetDefaultCalendar={(cal) => updateCalendar.mutate({ id: cal.id, data: { isDefault: true } })}
+          onShareCalendar={(cal) => setSharingCal(cal)}
           onDeleteCalendar={(cal) => setDeletingCal(cal)}
+          onColorSharedCalendar={(cal) => setColoringSharedCal(cal)}
+          onLeaveSharedCalendar={(cal) => setLeavingSharedCal(cal)}
           onToggleSubscription={() => toast.info('External .ics subscriptions arrive in the next update.')}
           onNewSubscription={() => setSubModal({ open: true, subscription: null })}
           onEditSubscription={(sub) => setSubModal({ open: true, subscription: sub })}
@@ -463,6 +475,41 @@ export default function CalendarPage() {
         danger
       >
         All events in this calendar will be permanently removed.
+      </ConfirmDialog>
+
+      <ShareCalendarModal
+        open={!!sharingCal}
+        calendar={sharingCal ? (calendars.find((c) => c.id === sharingCal.id) ?? sharingCal) : null}
+        onClose={() => setSharingCal(null)}
+      />
+
+      <SharedColorModal
+        open={!!coloringSharedCal}
+        calendar={coloringSharedCal}
+        saving={updateShare.isPending}
+        onClose={() => setColoringSharedCal(null)}
+        onSave={(colorOverride) => {
+          if (!coloringSharedCal) return;
+          updateShare.mutate(
+            { calendarId: coloringSharedCal.id, payload: { colorOverride } },
+            { onSuccess: () => setColoringSharedCal(null) },
+          );
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!leavingSharedCal}
+        onClose={() => setLeavingSharedCal(null)}
+        loading={removeShare.isPending}
+        onConfirm={() => {
+          if (!leavingSharedCal) return;
+          removeShare.mutate({ calendarId: leavingSharedCal.id }, { onSuccess: () => setLeavingSharedCal(null) });
+        }}
+        title={`Remove “${leavingSharedCal?.name}” from view?`}
+        confirmLabel="Remove"
+        danger
+      >
+        This removes the shared calendar from your list without affecting {leavingSharedCal?.ownerEmail}&apos;s calendar or events.
       </ConfirmDialog>
 
       <SubscriptionFormModal

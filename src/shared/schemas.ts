@@ -405,4 +405,16 @@ export const calendarEventPatchSchema = z
     path: ['endAt'],
   });
 
+export const calendarShareCreateSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').max(254),
+  permission: z.enum(['read', 'write']).default('read'),
+});
+
+export const calendarSharePatchSchema = z.object({
+  shareId: id.optional(),
+  permission: z.enum(['read', 'write']).optional(),
+  isVisible: z.boolean().optional(),
+  colorOverride: hexColorSchema.nullable().optional(),
+});
+
 
