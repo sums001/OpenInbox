@@ -175,7 +175,7 @@ export default function CalendarPage() {
     [defaultCalendarId, closePopover, makeDefaultEventForm],
   );
 
-  // Anchored popover for clicking an empty grid slot or day cell.
+  // Anchored popover for clicking an empty grid slot, dragged time range, or day cell.
   const openCreatePopover = useCallback(
     (day: Date, rect: DOMRect, startHour?: number, startMin = 0, allDay = false) => {
       if (!defaultCalendarId) return;
@@ -185,6 +185,32 @@ export default function CalendarPage() {
       setPopover({ kind: 'create', initial, rect });
     },
     [defaultCalendarId, makeDefaultEventForm],
+  );
+
+  const openCreateRangePopover = useCallback(
+    (day: Date, startAt: number, endAt: number, rect: DOMRect) => {
+      if (!defaultCalendarId) return;
+      setOverflowPopover(null);
+      const s = new Date(startAt);
+      const e = new Date(endAt);
+      const initial: EventFormValues = {
+        ...makeDefaultEventForm(day),
+        allDay: false,
+        startDate: toLocalDateInput(s),
+        startTime: `${pad2(s.getHours())}:${pad2(s.getMinutes())}`,
+        endDate: toLocalDateInput(e),
+        endTime: `${pad2(e.getHours())}:${pad2(e.getMinutes())}`,
+      };
+      setPopover({ kind: 'create', initial, rect });
+    },
+    [defaultCalendarId, makeDefaultEventForm],
+  );
+
+  const handleMoveOrResizeEvent = useCallback(
+    (ev: CalendarOccurrence, newStartAt: number, newEndAt: number) => {
+      updateEvent.mutate({ id: ev.eventId, payload: { startAt: newStartAt, endAt: newEndAt } });
+    },
+    [updateEvent],
   );
 
   const openViewPopover = useCallback((ev: CalendarOccurrence, rect: DOMRect) => {
@@ -436,6 +462,7 @@ export default function CalendarPage() {
               draftPreview={popover?.kind === 'create' ? draftPreview : null}
               onSelectEvent={openViewPopover}
               onCreateOnDay={(d, rect) => openCreatePopover(d, rect, 9, 0, true)}
+              onMoveEvent={handleMoveOrResizeEvent}
               onOpenOverflow={(day, dayEvents, rect) => {
                 closePopover();
                 setOverflowPopover({ day, events: dayEvents, rect });
@@ -449,7 +476,8 @@ export default function CalendarPage() {
               events={events}
               draftPreview={popover?.kind === 'create' ? draftPreview : null}
               onSelectEvent={openViewPopover}
-              onCreateAtSlot={(d, h, m, rect) => openCreatePopover(d, rect, h, m, false)}
+              onCreateRange={openCreateRangePopover}
+              onMoveOrResizeEvent={handleMoveOrResizeEvent}
               onOpenDay={(d) => {
                 setAnchor(d);
                 setView('day');
@@ -463,7 +491,8 @@ export default function CalendarPage() {
               events={events}
               draftPreview={popover?.kind === 'create' ? draftPreview : null}
               onSelectEvent={openViewPopover}
-              onCreateAtSlot={(d, h, m, rect) => openCreatePopover(d, rect, h, m, false)}
+              onCreateRange={openCreateRangePopover}
+              onMoveOrResizeEvent={handleMoveOrResizeEvent}
             />
           )}
           {view === 'agenda' && (

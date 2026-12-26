@@ -135,11 +135,46 @@ export function useUpdateEvent() {
   const toast = useToast();
   return useMutation({
     mutationFn: ({ id, payload }: { id: number; payload: Partial<SaveEventPayload> }) => patch(`/calendar/events/${id}`, payload),
-    onSuccess: () => {
+    onMutate: async ({ id, payload }) => {
+      await qc.cancelQueries({ queryKey: ['calendar', 'events'] });
+      const previous = qc.getQueriesData<{ events: CalendarOccurrence[] }>({ queryKey: ['calendar', 'events'] });
+      for (const [key, data] of previous) {
+        if (!data?.events) continue;
+        qc.setQueryData<{ events: CalendarOccurrence[] }>(key, {
+          events: data.events.map((ev) => {
+            if (ev.eventId !== id) return ev;
+            const nextStart = payload.startAt ?? ev.startAt;
+            const nextEnd = payload.endAt ?? ev.endAt;
+            return {
+              ...ev,
+              title: payload.title ?? ev.title,
+              description: payload.description ?? ev.description,
+              location: payload.location ?? ev.location,
+              startAt: ev.rrule ? ev.startAt : nextStart,
+              endAt: ev.rrule ? ev.endAt : nextEnd,
+              calendarId: payload.calendarId ?? ev.calendarId,
+              allDay: payload.allDay ?? ev.allDay,
+              timezone: payload.timezone ?? ev.timezone,
+            };
+          }),
+        });
+      }
+      return { previous };
+    },
+    onError: (e, _vars, ctx) => {
+      if (ctx?.previous) {
+        for (const [key, data] of ctx.previous) {
+          qc.setQueryData(key, data);
+        }
+      }
+      toast.error(errorText(e));
+    },
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+    },
+    onSuccess: () => {
       toast.success('Event updated');
     },
-    onError: (e) => toast.error(errorText(e)),
   });
 }
 
