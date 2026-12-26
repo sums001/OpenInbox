@@ -7,8 +7,12 @@ import {
   getWeekDays,
   isTodayLocal,
   layoutTimedEvents,
+  MS_DAY,
+  MS_MINUTE,
+  startOfDayLocal,
 } from './date-utils';
-import { calendarChipStyle, calendarSolidChipStyle, type CalendarOccurrence } from './types';
+import type { DraftPreviewData } from './EventPopover';
+import { calendarChipStyle, calendarSolidChipStyle, normalizeHexColor, type CalendarOccurrence } from './types';
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 const HOUR_HEIGHT = 56; // px per hour
@@ -17,6 +21,7 @@ export function TimeGridView({
   mode,
   anchor,
   events,
+  draftPreview,
   onSelectEvent,
   onCreateAtSlot,
   onOpenDay,
@@ -24,8 +29,9 @@ export function TimeGridView({
   mode: 'week' | 'day';
   anchor: Date;
   events: CalendarOccurrence[];
-  onSelectEvent: (event: CalendarOccurrence) => void;
-  onCreateAtSlot: (day: Date, hour: number, minute: number) => void;
+  draftPreview?: DraftPreviewData | null;
+  onSelectEvent: (event: CalendarOccurrence, anchorRect: DOMRect) => void;
+  onCreateAtSlot: (day: Date, hour: number, minute: number, anchorRect: DOMRect) => void;
   onOpenDay?: (day: Date) => void;
 }) {
   const days = useMemo(() => (mode === 'week' ? getWeekDays(anchor) : [anchor]), [mode, anchor]);
@@ -47,7 +53,12 @@ export function TimeGridView({
 
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const nowTopPct = (nowMinutes / (24 * 60)) * 100;
-  const hasAnyAllDay = days.some((d) => events.some((e) => e.allDay && eventOccursOnDay(e, d)));
+  const hasAnyAllDay =
+    days.some((d) => events.some((e) => e.allDay && eventOccursOnDay(e, d))) ||
+    !!(draftPreview?.allDay && days.some((d) => {
+      const dayUtc = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+      return draftPreview.startAt < dayUtc + MS_DAY && draftPreview.endAt > dayUtc;
+    }));
 
   const handleSlotClick = (day: Date, e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -56,7 +67,10 @@ export function TimeGridView({
     const rounded = Math.floor(totalMinutes / 30) * 30;
     const hour = Math.floor(rounded / 60);
     const minute = rounded % 60;
-    onCreateAtSlot(day, hour, minute);
+    const endMinutes = Math.min(24 * 60, rounded + 60);
+    const slotTop = rect.top + (rounded / (24 * 60)) * rect.height;
+    const slotHeight = ((endMinutes - rounded) / (24 * 60)) * rect.height;
+    onCreateAtSlot(day, hour, minute, new DOMRect(rect.left, slotTop, rect.width, Math.max(24, slotHeight)));
   };
 
   return (
@@ -97,19 +111,33 @@ export function TimeGridView({
             </div>
             {days.map((day) => {
               const allDayEvents = events.filter((e) => e.allDay && eventOccursOnDay(e, day));
+              const dayUtc = Date.UTC(day.getFullYear(), day.getMonth(), day.getDate());
+              const showDraft = !!draftPreview?.allDay && draftPreview.startAt < dayUtc + MS_DAY && draftPreview.endAt > dayUtc;
               return (
                 <div key={day.toISOString()} className="flex min-w-0 flex-col gap-0.5 border-r border-border/60 p-1 last:border-r-0">
                   {allDayEvents.map((ev) => (
                     <button
                       key={`${ev.id}-${day.toISOString()}`}
                       type="button"
-                      onClick={() => onSelectEvent(ev)}
+                      onClick={(e) => onSelectEvent(ev, e.currentTarget.getBoundingClientRect())}
                       className="w-full truncate rounded-[5px] border px-1.5 py-0.5 text-left text-[11px] font-medium transition-opacity hover:opacity-85"
                       style={calendarChipStyle(ev.calendarColor)}
                     >
                       {ev.title}
                     </button>
                   ))}
+                  {showDraft && draftPreview && (
+                    <div
+                      className="w-full truncate rounded-[5px] border border-dashed px-1.5 py-0.5 text-left text-[11px] font-medium opacity-90"
+                      style={{
+                        ...calendarChipStyle(draftPreview.calendarColor),
+                        borderStyle: 'dashed',
+                        borderColor: normalizeHexColor(draftPreview.calendarColor),
+                      }}
+                    >
+                      {draftPreview.title || '(New event)'}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -145,6 +173,22 @@ export function TimeGridView({
           {days.map((day) => {
             const today = isTodayLocal(day);
             const laidOut = layoutTimedEvents(events, day);
+            const dayStart = startOfDayLocal(day).getTime();
+            const dayEnd = dayStart + MS_DAY;
+            const draftBlock =
+              draftPreview && !draftPreview.allDay && draftPreview.startAt < dayEnd && draftPreview.endAt > dayStart
+                ? (() => {
+                    const s = Math.max(draftPreview.startAt, dayStart);
+                    const e = Math.min(Math.max(draftPreview.endAt, draftPreview.startAt + 15 * MS_MINUTE), dayEnd);
+                    return {
+                      topPct: ((s - dayStart) / MS_DAY) * 100,
+                      heightPct: Math.max(((e - s) / MS_DAY) * 100, (20 / (24 * 60)) * 100),
+                      startAt: draftPreview.startAt,
+                      endAt: draftPreview.endAt,
+                    };
+                  })()
+                : null;
+
             return (
               <div
                 key={day.toISOString()}
@@ -169,6 +213,27 @@ export function TimeGridView({
                   </div>
                 )}
 
+                {/* Draft preview block */}
+                {draftBlock && draftPreview && (
+                  <div
+                    className="pointer-events-none absolute inset-x-0.5 z-30 flex flex-col overflow-hidden rounded-[6px] border-2 border-dashed px-1.5 py-0.5 text-left shadow-pop"
+                    style={{
+                      ...calendarSolidChipStyle(draftPreview.calendarColor),
+                      borderColor: normalizeHexColor(draftPreview.calendarColor),
+                      top: `${draftBlock.topPct}%`,
+                      height: `${draftBlock.heightPct}%`,
+                      minHeight: 22,
+                    }}
+                  >
+                    <span className="truncate text-[11.5px] leading-tight font-semibold">
+                      {draftPreview.title || '(New event)'}
+                    </span>
+                    <span className="truncate text-[10.5px] leading-tight opacity-85 tabular-nums">
+                      {formatShortTime(draftBlock.startAt)} – {formatShortTime(draftBlock.endAt)}
+                    </span>
+                  </div>
+                )}
+
                 {/* Positioned overlapping events */}
                 {laidOut.map(({ event: ev, topPct, heightPct, col, totalCols }) => {
                   const widthPct = 100 / totalCols;
@@ -180,7 +245,7 @@ export function TimeGridView({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onSelectEvent(ev);
+                        onSelectEvent(ev, e.currentTarget.getBoundingClientRect());
                       }}
                       className="absolute z-10 flex flex-col overflow-hidden rounded-[6px] px-1.5 py-0.5 text-left transition-opacity hover:z-30 hover:opacity-95 focus-visible:z-30"
                       style={{

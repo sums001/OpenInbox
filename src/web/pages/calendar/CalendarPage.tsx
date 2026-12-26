@@ -7,17 +7,14 @@ import { Button, IconButton } from '../../components/ui/button';
 import { SegmentedControl, Select } from '../../components/ui/form';
 import { Alert, PageSpinner, Spinner } from '../../components/ui/misc';
 import { ConfirmDialog } from '../../components/ui/overlay';
+import { singleKeysOn } from '../mail/CommandPalette';
 import { AgendaView } from './AgendaView';
 import {
   CalendarFormModal,
-  DayOverflowDialog,
-  EventFormModal,
-  EventQuickView,
   occurrenceToFormValues,
   SharedColorModal,
   SubscriptionFormModal,
 } from './CalendarModals';
-import { ShareCalendarModal } from './ShareCalendarModal';
 import { CalendarSidebar } from './CalendarSidebar';
 import {
   addPeriod,
@@ -47,7 +44,10 @@ import {
   useUpdateEvent,
   useUpdateSubscription,
 } from './data';
+import { EventFloatingComposer } from './EventFloatingComposer';
+import { DayOverflowPopover, EventPopover, type DraftPreviewData } from './EventPopover';
 import { MonthView } from './MonthView';
+import { ShareCalendarModal } from './ShareCalendarModal';
 import { TimeGridView } from './TimeGridView';
 import type { CalendarOccurrence, CalendarRecord, CalendarSubscriptionRecord, CalendarView, EventFormValues } from './types';
 
@@ -66,6 +66,11 @@ function isTyping(e: KeyboardEvent): boolean {
   return t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName);
 }
 
+type PopoverState =
+  | { kind: 'view'; event: CalendarOccurrence; rect: DOMRect }
+  | { kind: 'create'; initial: EventFormValues; rect: DOMRect }
+  | { kind: 'edit'; event: CalendarOccurrence; initial: EventFormValues; rect: DOMRect };
+
 export default function CalendarPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [view, setViewState] = useState<CalendarView>(() => {
@@ -75,10 +80,11 @@ export default function CalendarPage() {
   const [anchor, setAnchor] = useState<Date>(() => new Date());
   const [drawer, setDrawer] = useState(false);
 
-  const [selectedEvent, setSelectedEvent] = useState<CalendarOccurrence | null>(null);
-  const [overflowDay, setOverflowDay] = useState<{ day: Date; events: CalendarOccurrence[] } | null>(null);
+  const [popover, setPopover] = useState<PopoverState | null>(null);
+  const [draftPreview, setDraftPreview] = useState<DraftPreviewData | null>(null);
+  const [overflowPopover, setOverflowPopover] = useState<{ day: Date; events: CalendarOccurrence[]; rect: DOMRect } | null>(null);
+  const [floatingComposer, setFloatingComposer] = useState<{ open: boolean; mode: 'create' | 'edit'; eventId: number | null; initial: EventFormValues } | null>(null);
 
-  const [eventModal, setEventModal] = useState<{ open: boolean; mode: 'create' | 'edit'; eventId: number | null; initial: EventFormValues } | null>(null);
   const [calModal, setCalModal] = useState<{ open: boolean; calendar: CalendarRecord | null }>({ open: false, calendar: null });
   const [deletingCal, setDeletingCal] = useState<CalendarRecord | null>(null);
   const [sharingCal, setSharingCal] = useState<CalendarRecord | null>(null);
@@ -90,6 +96,9 @@ export default function CalendarPage() {
   const setView = useCallback((v: CalendarView) => {
     setViewState(v);
     storageSet(VIEW_KEY, v);
+    setPopover(null);
+    setDraftPreview(null);
+    setOverflowPopover(null);
   }, []);
 
   const range = useMemo(() => viewDateRange(view, anchor), [view, anchor]);
@@ -124,12 +133,13 @@ export default function CalendarPage() {
   );
 
   const makeDefaultEventForm = useCallback(
-    (day?: Date, startHour?: number, startMin = 0): EventFormValues => {
+    (day?: Date, startHour?: number, startMin = 0, durationMin = 60): EventFormValues => {
       const targetDay = day ?? anchor;
       const dateStr = toLocalDateInput(targetDay);
       const now = new Date();
       const hour = startHour ?? Math.min(22, Math.max(8, now.getHours() + 1));
-      const endHour = Math.min(23, hour + 1);
+      const startDateObj = new Date(targetDay.getFullYear(), targetDay.getMonth(), targetDay.getDate(), hour, startMin, 0, 0);
+      const endDateObj = new Date(startDateObj.getTime() + durationMin * 60_000);
       return {
         calendarId: defaultCalendarId,
         title: '',
@@ -137,9 +147,9 @@ export default function CalendarPage() {
         location: '',
         allDay: false,
         startDate: dateStr,
-        startTime: `${pad2(hour)}:${pad2(startMin)}`,
-        endDate: dateStr,
-        endTime: `${pad2(endHour)}:${pad2(startMin)}`,
+        startTime: `${pad2(startDateObj.getHours())}:${pad2(startDateObj.getMinutes())}`,
+        endDate: toLocalDateInput(endDateObj),
+        endTime: `${pad2(endDateObj.getHours())}:${pad2(endDateObj.getMinutes())}`,
         timezone: localTimezone(),
         freq: 'NONE',
         endType: 'never',
@@ -150,77 +160,124 @@ export default function CalendarPage() {
     [anchor, defaultCalendarId],
   );
 
-  const openNewEvent = useCallback(
-    (day?: Date, startHour?: number, startMin = 0) => {
+  const closePopover = useCallback(() => {
+    setPopover(null);
+    setDraftPreview(null);
+  }, []);
+
+  // Floating corner composer for "+ New Event" button and `n` shortcut.
+  const openFloatingComposer = useCallback(
+    (day?: Date) => {
       if (!defaultCalendarId) return;
-      setEventModal({ open: true, mode: 'create', eventId: null, initial: makeDefaultEventForm(day, startHour, startMin) });
+      closePopover();
+      setFloatingComposer({ open: true, mode: 'create', eventId: null, initial: makeDefaultEventForm(day) });
+    },
+    [defaultCalendarId, closePopover, makeDefaultEventForm],
+  );
+
+  // Anchored popover for clicking an empty grid slot or day cell.
+  const openCreatePopover = useCallback(
+    (day: Date, rect: DOMRect, startHour?: number, startMin = 0, allDay = false) => {
+      if (!defaultCalendarId) return;
+      setOverflowPopover(null);
+      const initial = makeDefaultEventForm(day, startHour, startMin);
+      if (allDay) initial.allDay = true;
+      setPopover({ kind: 'create', initial, rect });
     },
     [defaultCalendarId, makeDefaultEventForm],
   );
 
-  const openEditEvent = useCallback((ev: CalendarOccurrence) => {
-    setSelectedEvent(null);
-    setEventModal({ open: true, mode: 'edit', eventId: ev.eventId, initial: occurrenceToFormValues(ev) });
+  const openViewPopover = useCallback((ev: CalendarOccurrence, rect: DOMRect) => {
+    setOverflowPopover(null);
+    setDraftPreview(null);
+    setPopover({ kind: 'view', event: ev, rect });
   }, []);
 
   // Support CommandPalette navigation (?new=1) and live event (oi:calendar-new).
   useEffect(() => {
     if (searchParams.get('new') === '1' && defaultCalendarId) {
-      openNewEvent();
+      openFloatingComposer();
       const next = new URLSearchParams(searchParams);
       next.delete('new');
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams, defaultCalendarId, openNewEvent]);
+  }, [searchParams, setSearchParams, defaultCalendarId, openFloatingComposer]);
 
   useEffect(() => {
-    const onNew = () => openNewEvent();
+    const onNew = () => openFloatingComposer();
     window.addEventListener('oi:calendar-new', onNew);
     return () => window.removeEventListener('oi:calendar-new', onNew);
-  }, [openNewEvent]);
+  }, [openFloatingComposer]);
 
-  // Keyboard shortcuts.
+  // Keyboard shortcuts (respecting OpenInbox single-key shortcut preference).
   useEffect(() => {
-    const anyModal = !!eventModal?.open || !!selectedEvent || !!overflowDay || calModal.open || !!deletingCal || !!sharingCal || !!coloringSharedCal || !!leavingSharedCal || subModal.open || !!deletingSub;
+    const anyModal = calModal.open || !!deletingCal || !!sharingCal || !!coloringSharedCal || !!leavingSharedCal || subModal.open || !!deletingSub;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (drawer && !anyModal) setDrawer(false);
+        if (anyModal) return;
+        if (overflowPopover) setOverflowPopover(null);
+        else if (popover) closePopover();
+        else if (floatingComposer?.open) setFloatingComposer(null);
+        else if (drawer) setDrawer(false);
         return;
       }
       if (anyModal || isTyping(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const letters = singleKeysOn();
       switch (e.key) {
-        case 't':
-          setAnchor(new Date());
-          break;
-        case 'm':
-          setView('month');
-          break;
-        case 'w':
-          setView('week');
-          break;
-        case 'd':
-          setView('day');
-          break;
-        case 'a':
-          setView('agenda');
-          break;
-        case 'n':
-          e.preventDefault();
-          openNewEvent();
-          break;
-        case '[':
         case 'ArrowLeft':
           setAnchor((d) => addPeriod(view, d, -1));
           break;
-        case ']':
         case 'ArrowRight':
           setAnchor((d) => addPeriod(view, d, 1));
+          break;
+        case '[':
+          if (letters) setAnchor((d) => addPeriod(view, d, -1));
+          break;
+        case ']':
+          if (letters) setAnchor((d) => addPeriod(view, d, 1));
+          break;
+        case 't':
+          if (letters) setAnchor(new Date());
+          break;
+        case 'm':
+          if (letters) setView('month');
+          break;
+        case 'w':
+          if (letters) setView('week');
+          break;
+        case 'd':
+          if (letters) setView('day');
+          break;
+        case 'a':
+          if (letters) setView('agenda');
+          break;
+        case 'n':
+          if (letters) {
+            e.preventDefault();
+            openFloatingComposer();
+          }
           break;
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, setView, openNewEvent, drawer, eventModal, selectedEvent, overflowDay, calModal.open, deletingCal, sharingCal, coloringSharedCal, leavingSharedCal, subModal.open, deletingSub]);
+  }, [
+    view,
+    setView,
+    openFloatingComposer,
+    closePopover,
+    drawer,
+    popover,
+    overflowPopover,
+    floatingComposer,
+    calModal.open,
+    deletingCal,
+    sharingCal,
+    coloringSharedCal,
+    leavingSharedCal,
+    subModal.open,
+    deletingSub,
+  ]);
 
   if (calendarsQuery.isLoading) return <PageSpinner />;
 
@@ -238,6 +295,27 @@ export default function CalendarPage() {
   const title = formatToolbarTitle(view, anchor);
   const savingEvent = createEvent.isPending || updateEvent.isPending;
   const savingCal = createCalendar.isPending || updateCalendar.isPending;
+
+  const submitEventForm = (mode: 'create' | 'edit', eventId: number | null, values: EventFormValues, rrule: string | null, onDone: () => void) => {
+    const startAt = values.allDay ? parseDateInputUtc(values.startDate) : parseLocalDateTime(values.startDate, values.startTime).getTime();
+    const endAt = values.allDay ? parseDateInputUtc(values.endDate) + MS_DAY : parseLocalDateTime(values.endDate, values.endTime).getTime();
+    const payload = {
+      calendarId: values.calendarId,
+      title: values.title,
+      description: values.description,
+      location: values.location,
+      startAt,
+      endAt,
+      allDay: values.allDay,
+      timezone: values.allDay ? 'UTC' : values.timezone,
+      rrule,
+    };
+    if (mode === 'edit' && eventId != null) {
+      updateEvent.mutate({ id: eventId, payload }, { onSuccess: onDone });
+    } else {
+      createEvent.mutate(payload, { onSuccess: onDone });
+    }
+  };
 
   return (
     <div className="flex h-full min-h-0">
@@ -261,7 +339,7 @@ export default function CalendarPage() {
           subscriptions={subscriptions}
           events={events}
           refreshingSubId={refreshSubscription.isPending ? (refreshSubscription.variables ?? null) : null}
-          onNewEvent={() => openNewEvent()}
+          onNewEvent={() => openFloatingComposer()}
           onToggleCalendar={(cal) => toggleCalendar.mutate({ id: cal.id, isVisible: !cal.isVisible })}
           onNewCalendar={() => setCalModal({ open: true, calendar: null })}
           onEditCalendar={(cal) => setCalModal({ open: true, calendar: cal })}
@@ -282,7 +360,7 @@ export default function CalendarPage() {
       {/* Main calendar panel */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Toolbar */}
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-bg pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] py-2 sm:flex-nowrap sm:gap-3 sm:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1rem,env(safe-area-inset-left))]">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-bg py-2 pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] sm:flex-nowrap sm:gap-3 sm:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1rem,env(safe-area-inset-left))]">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -296,10 +374,10 @@ export default function CalendarPage() {
               Today
             </Button>
             <div className="flex items-center">
-              <IconButton label="Previous" shortcut="[" onClick={() => setAnchor((d) => addPeriod(view, d, -1))}>
+              <IconButton label="Previous" shortcut="←" onClick={() => setAnchor((d) => addPeriod(view, d, -1))}>
                 <ChevronLeft />
               </IconButton>
-              <IconButton label="Next" shortcut="]" onClick={() => setAnchor((d) => addPeriod(view, d, 1))}>
+              <IconButton label="Next" shortcut="→" onClick={() => setAnchor((d) => addPeriod(view, d, 1))}>
                 <ChevronRight />
               </IconButton>
             </div>
@@ -334,7 +412,7 @@ export default function CalendarPage() {
               variant="primary"
               size="sm"
               icon={<CalendarPlus className="h-4 w-4" />}
-              onClick={() => openNewEvent()}
+              onClick={() => openFloatingComposer()}
               disabled={!defaultCalendarId}
               className="shrink-0"
             >
@@ -355,9 +433,13 @@ export default function CalendarPage() {
             <MonthView
               anchor={anchor}
               events={events}
-              onSelectEvent={setSelectedEvent}
-              onCreateOnDay={(d) => openNewEvent(d)}
-              onOpenOverflow={(day, dayEvents) => setOverflowDay({ day, events: dayEvents })}
+              draftPreview={popover?.kind === 'create' ? draftPreview : null}
+              onSelectEvent={openViewPopover}
+              onCreateOnDay={(d, rect) => openCreatePopover(d, rect, 9, 0, true)}
+              onOpenOverflow={(day, dayEvents, rect) => {
+                closePopover();
+                setOverflowPopover({ day, events: dayEvents, rect });
+              }}
             />
           )}
           {view === 'week' && (
@@ -365,8 +447,9 @@ export default function CalendarPage() {
               mode="week"
               anchor={anchor}
               events={events}
-              onSelectEvent={setSelectedEvent}
-              onCreateAtSlot={(d, h, m) => openNewEvent(d, h, m)}
+              draftPreview={popover?.kind === 'create' ? draftPreview : null}
+              onSelectEvent={openViewPopover}
+              onCreateAtSlot={(d, h, m, rect) => openCreatePopover(d, rect, h, m, false)}
               onOpenDay={(d) => {
                 setAnchor(d);
                 setView('day');
@@ -378,73 +461,86 @@ export default function CalendarPage() {
               mode="day"
               anchor={anchor}
               events={events}
-              onSelectEvent={setSelectedEvent}
-              onCreateAtSlot={(d, h, m) => openNewEvent(d, h, m)}
+              draftPreview={popover?.kind === 'create' ? draftPreview : null}
+              onSelectEvent={openViewPopover}
+              onCreateAtSlot={(d, h, m, rect) => openCreatePopover(d, rect, h, m, false)}
             />
           )}
           {view === 'agenda' && (
             <AgendaView
               anchor={anchor}
               events={events}
-              onSelectEvent={setSelectedEvent}
-              onNewEvent={() => openNewEvent()}
+              onSelectEvent={openViewPopover}
+              onNewEvent={() => openFloatingComposer()}
             />
           )}
         </div>
       </section>
 
-      {/* Modals & Popovers */}
-      <EventQuickView
-        event={selectedEvent}
-        onClose={() => setSelectedEvent(null)}
-        onEdit={openEditEvent}
+      {/* Non-blocking Anchored Event Popover */}
+      <EventPopover
+        open={!!popover}
+        mode={popover?.kind ?? 'view'}
+        anchorRect={popover?.rect ?? null}
+        event={popover && (popover.kind === 'view' || popover.kind === 'edit') ? popover.event : null}
+        initialForm={popover && (popover.kind === 'create' || popover.kind === 'edit') ? popover.initial : undefined}
+        calendars={writableCalendars}
+        saving={savingEvent}
         deleting={deleteEvent.isPending}
-        onDelete={(ev) => {
-          deleteEvent.mutate(ev.eventId, {
-            onSuccess: () => setSelectedEvent(null),
+        onDraftChange={popover?.kind === 'create' ? setDraftPreview : undefined}
+        onClose={closePopover}
+        onSwitchToEdit={(ev) =>
+          setPopover((prev) => (prev ? { kind: 'edit', event: ev, initial: occurrenceToFormValues(ev), rect: prev.rect } : prev))
+        }
+        onPopOut={(form, editingEventId) => {
+          closePopover();
+          setFloatingComposer({
+            open: true,
+            mode: editingEventId != null ? 'edit' : 'create',
+            eventId: editingEventId,
+            initial: form,
           });
+        }}
+        onSubmit={(values, rrule) => {
+          submitEventForm(
+            popover?.kind === 'edit' ? 'edit' : 'create',
+            popover?.kind === 'edit' ? popover.event.eventId : null,
+            values,
+            rrule,
+            closePopover,
+          );
+        }}
+        onDelete={(ev) => {
+          deleteEvent.mutate(ev.eventId, { onSuccess: closePopover });
         }}
       />
 
-      <DayOverflowDialog
-        day={overflowDay?.day ?? null}
-        events={overflowDay?.events ?? []}
-        onClose={() => setOverflowDay(null)}
-        onSelectEvent={(ev) => setSelectedEvent(ev)}
-        onCreateOnDay={(d) => openNewEvent(d)}
+      {/* Non-blocking "+N more" Overflow Popover */}
+      <DayOverflowPopover
+        day={overflowPopover?.day ?? null}
+        anchorRect={overflowPopover?.rect ?? null}
+        events={overflowPopover?.events ?? []}
+        onClose={() => setOverflowPopover(null)}
+        onSelectEvent={openViewPopover}
+        onCreateOnDay={(d, rect) => openCreatePopover(d, rect, 9, 0, true)}
       />
 
-      {eventModal && (
-        <EventFormModal
-          open={eventModal.open}
-          mode={eventModal.mode}
-          initial={eventModal.initial}
+      {/* Floating Corner Composer (like Mail's New message window) */}
+      {floatingComposer && (
+        <EventFloatingComposer
+          open={floatingComposer.open}
+          mode={floatingComposer.mode}
+          initial={floatingComposer.initial}
           calendars={writableCalendars}
           saving={savingEvent}
-          onClose={() => setEventModal(null)}
+          onClose={() => setFloatingComposer(null)}
           onSubmit={(values, rrule) => {
-            const startAt = values.allDay ? parseDateInputUtc(values.startDate) : parseLocalDateTime(values.startDate, values.startTime).getTime();
-            const endAt = values.allDay ? parseDateInputUtc(values.endDate) + MS_DAY : parseLocalDateTime(values.endDate, values.endTime).getTime();
-            const payload = {
-              calendarId: values.calendarId,
-              title: values.title,
-              description: values.description,
-              location: values.location,
-              startAt,
-              endAt,
-              allDay: values.allDay,
-              timezone: values.allDay ? 'UTC' : values.timezone,
-              rrule,
-            };
-            if (eventModal.mode === 'edit' && eventModal.eventId != null) {
-              updateEvent.mutate({ id: eventModal.eventId, payload }, { onSuccess: () => setEventModal(null) });
-            } else {
-              createEvent.mutate(payload, { onSuccess: () => setEventModal(null) });
-            }
+            submitEventForm(floatingComposer.mode, floatingComposer.eventId, values, rrule, () => setFloatingComposer(null));
           }}
         />
       )}
 
+      {/* Calendar management dialogs */}
       <CalendarFormModal
         open={calModal.open}
         calendar={calModal.calendar}

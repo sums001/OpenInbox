@@ -227,6 +227,10 @@ export const SHORTCUTS: [string[], string][] = [
   [['r', '/', 'a', '/', 'f'], 'Reply / reply all / forward'],
   [['g', 'then', 'i', 's', 'd', 'a', 't'], 'Go to Inbox, Sent, Drafts, Archive, Trash'],
   [['Ctrl/⌘ Enter'], 'Send (in the composer)'],
+  [['n'], 'New calendar event (in Calendar)'],
+  [['t'], 'Jump to Today (in Calendar)'],
+  [['m', '/', 'w', '/', 'd', '/', 'a'], 'Month / Week / Day / Agenda (in Calendar)'],
+  [['←', '/', '→'], 'Previous / next date range (in Calendar)'],
   [['?'], 'This help'],
 ];
 

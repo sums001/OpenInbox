@@ -14,7 +14,7 @@ export function AgendaView({
 }: {
   anchor: Date;
   events: CalendarOccurrence[];
-  onSelectEvent: (event: CalendarOccurrence) => void;
+  onSelectEvent: (event: CalendarOccurrence, anchorRect: DOMRect) => void;
   onNewEvent: () => void;
 }) {
   const groups = useMemo(() => {
@@ -74,7 +74,7 @@ export function AgendaView({
                     <button
                       key={`${ev.id}-${day.toISOString()}`}
                       type="button"
-                      onClick={() => onSelectEvent(ev)}
+                      onClick={(e) => onSelectEvent(ev, e.currentTarget.getBoundingClientRect())}
                       className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2/60 sm:gap-4 sm:px-6"
                     >
                       <div className="w-[82px] shrink-0 pt-0.5 text-xs text-muted tabular-nums sm:w-[116px]">

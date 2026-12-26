@@ -1,23 +1,48 @@
 import { useMemo } from 'react';
 import { cn } from '../../lib/utils';
-import { eventsForDay, formatShortTime, getMonthGridDays, isTodayLocal } from './date-utils';
+import { eventOccursOnDay, eventsForDay, formatShortTime, getMonthGridDays, isTodayLocal } from './date-utils';
+import type { DraftPreviewData } from './EventPopover';
 import { calendarChipStyle, normalizeHexColor, type CalendarOccurrence } from './types';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MAX_VISIBLE = 3;
 
+function draftOccursOnDay(draft: DraftPreviewData, day: Date): boolean {
+  const pseudo: CalendarOccurrence = {
+    id: '__draft__',
+    eventId: -1,
+    calendarId: -1,
+    source: 'calendar',
+    uid: '',
+    title: draft.title,
+    description: '',
+    location: '',
+    startAt: draft.startAt,
+    endAt: draft.endAt,
+    allDay: draft.allDay,
+    timezone: 'UTC',
+    rrule: null,
+    calendarName: '',
+    calendarColor: draft.calendarColor,
+    canEdit: false,
+  };
+  return eventOccursOnDay(pseudo, day);
+}
+
 export function MonthView({
   anchor,
   events,
+  draftPreview,
   onSelectEvent,
   onCreateOnDay,
   onOpenOverflow,
 }: {
   anchor: Date;
   events: CalendarOccurrence[];
-  onSelectEvent: (event: CalendarOccurrence) => void;
-  onCreateOnDay: (day: Date) => void;
-  onOpenOverflow: (day: Date, dayEvents: CalendarOccurrence[]) => void;
+  draftPreview?: DraftPreviewData | null;
+  onSelectEvent: (event: CalendarOccurrence, anchorRect: DOMRect) => void;
+  onCreateOnDay: (day: Date, anchorRect: DOMRect) => void;
+  onOpenOverflow: (day: Date, dayEvents: CalendarOccurrence[], anchorRect: DOMRect) => void;
 }) {
   const days = useMemo(() => getMonthGridDays(anchor), [anchor]);
   const monthIndex = anchor.getMonth();
@@ -36,12 +61,15 @@ export function MonthView({
           const inMonth = day.getMonth() === monthIndex;
           const today = isTodayLocal(day);
           const dayEvents = eventsForDay(events, day);
-          const visible = dayEvents.slice(0, MAX_VISIBLE);
+          const showDraft = draftPreview ? draftOccursOnDay(draftPreview, day) : false;
+          const maxReal = showDraft ? MAX_VISIBLE - 1 : MAX_VISIBLE;
+          const visible = dayEvents.slice(0, maxReal);
           const overflow = dayEvents.length - visible.length;
           return (
             <div
               key={day.toISOString()}
-              onClick={() => onCreateOnDay(day)}
+              data-day-index={idx}
+              onClick={(e) => onCreateOnDay(day, e.currentTarget.getBoundingClientRect())}
               className={cn(
                 'group flex min-h-0 min-w-0 cursor-pointer flex-col border-r border-b border-border p-1 transition-colors hover:bg-surface-2/40 sm:p-1.5',
                 (idx + 1) % 7 === 0 && 'border-r-0',
@@ -69,12 +97,10 @@ export function MonthView({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSelectEvent(ev);
+                      onSelectEvent(ev, e.currentTarget.getBoundingClientRect());
                     }}
                     title={ev.title}
-                    className={cn(
-                      'flex w-full items-center gap-1 rounded-[5px] border px-1.5 py-[2px] text-left text-[11px] leading-tight font-medium transition-opacity hover:opacity-85',
-                    )}
+                    className="flex w-full items-center gap-1 rounded-[5px] border px-1.5 py-[2px] text-left text-[11px] leading-tight font-medium transition-opacity hover:opacity-85"
                     style={calendarChipStyle(ev.calendarColor)}
                   >
                     {!ev.allDay && (
@@ -93,12 +119,24 @@ export function MonthView({
                     </span>
                   </button>
                 ))}
+                {showDraft && draftPreview && (
+                  <div
+                    className="flex w-full items-center gap-1 rounded-[5px] border border-dashed px-1.5 py-[2px] text-left text-[11px] leading-tight font-medium opacity-90"
+                    style={{
+                      ...calendarChipStyle(draftPreview.calendarColor),
+                      borderStyle: 'dashed',
+                      borderColor: normalizeHexColor(draftPreview.calendarColor),
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{draftPreview.title || '(New event)'}</span>
+                  </div>
+                )}
                 {overflow > 0 && (
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onOpenOverflow(day, dayEvents);
+                      onOpenOverflow(day, dayEvents, e.currentTarget.getBoundingClientRect());
                     }}
                     className="w-full rounded px-1.5 py-0.5 text-left text-[11px] font-semibold text-muted hover:bg-surface-3 hover:text-fg"
                   >
