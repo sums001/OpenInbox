@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { CalendarPlus, Maximize2, Minimize2, Minus, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Button, IconButton } from '../../components/ui/button';
-import { Field, Input, Select, Switch, Textarea } from '../../components/ui/form';
+import { Field, Input, Select, Switch } from '../../components/ui/form';
+import { DescriptionEditor } from './DescriptionEditor';
 import {
   buildRruleString,
   commonTimezones,
@@ -267,8 +268,12 @@ export function EventFloatingComposer({
             <Input id="fc-loc" value={form.location} onChange={(e) => set('location', e.target.value)} placeholder="Room, address, or video link" />
           </Field>
 
-          <Field label="Description" id="fc-desc">
-            <Textarea id="fc-desc" value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="Add agenda, notes, or details…" className="min-h-20" />
+          <Field label="Description">
+            <DescriptionEditor
+              value={form.description}
+              onChange={(html) => set('description', html)}
+              placeholder="Add agenda, notes, or details…"
+            />
           </Field>
         </div>
 

@@ -3,6 +3,7 @@ import { CalendarDays, CalendarPlus, MapPin, Repeat } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { EmptyState } from '../../components/ui/misc';
+import { htmlToPlainText } from '../../../shared/html-sanitize';
 import { addDaysLocal, describeRrule, eventsForDay, formatShortTime, isTodayLocal, startOfDayLocal } from './date-utils';
 import { calendarChipStyle, normalizeHexColor, type CalendarOccurrence } from './types';
 
@@ -116,7 +117,7 @@ export function AgendaView({
                             </span>
                           )}
                         </div>
-                        {ev.description && <p className="line-clamp-2 text-xs text-muted">{ev.description}</p>}
+                        {ev.description && <p className="line-clamp-2 text-xs text-muted">{htmlToPlainText(ev.description)}</p>}
                       </div>
                     </button>
                   );

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { escapeIcsText, foldIcsLine, parseIcsCalendar, serializeIcsCalendar } from '../../src/shared/ics';
+import { htmlToPlainText, renderEventDescriptionHtml, sanitizeDescriptionHtml } from '../../src/shared/html-sanitize';
 import { expandEventOccurrences, isValidRrule } from '../../src/shared/rrule';
 import { validateSubscriptionUrl } from '../../src/worker/services/ssrf';
 
@@ -259,5 +260,85 @@ describe('SSRF subscription URL validator', () => {
     for (const url of blocked) {
       expect(() => validateSubscriptionUrl(url), `should block ${url}`).toThrow();
     }
+  });
+});
+
+describe('Event description HTML sanitizer & ICS HTML descriptions', () => {
+  it('allows Google Calendar formatting tags and forces safe target/rel on links', () => {
+    const input = '<p><b>Agenda</b> <i>notes</i> <u>today</u></p><ul><li><a href="https://meet.example.com/abc" onclick="alert(1)">Join</a></li><li><a href="mailto:team@example.com">Email</a></li></ul>';
+    const out = sanitizeDescriptionHtml(input);
+    expect(out).toBe(
+      '<p><b>Agenda</b> <i>notes</i> <u>today</u></p><ul><li><a href="https://meet.example.com/abc" target="_blank" rel="noopener noreferrer">Join</a></li><li><a href="mailto:team@example.com" target="_blank" rel="noopener noreferrer">Email</a></li></ul>',
+    );
+  });
+
+  it('strips scripts, styles, iframes, event handlers, and javascript:/encoded URLs', () => {
+    const dirty = [
+      '<p>Hello</p>',
+      '<script>alert("xss")</script>',
+      '<style>body{display:none}</style>',
+      '<iframe src="https://evil.test"></iframe>',
+      '<img src=x onerror="alert(1)">',
+      '<a href="javascript:alert(1)">Bad1</a>',
+      '<a href="&#106;&#97;&#118;&#97;&#115;&#99;&#114;&#105;&#112;&#116;:alert(1)">Bad2</a>',
+      '<a href="data:text/html,<script>alert(1)</script>">Bad3</a>',
+      '<b onclick="evil()">Unclosed',
+    ].join('');
+    const out = sanitizeDescriptionHtml(dirty);
+    expect(out).not.toMatch(/<script|<style|<iframe|<img|onerror|onclick|javascript:|data:/i);
+    expect(out).toContain('<p>Hello</p>');
+    expect(out).toContain('Bad1');
+    expect(out).toContain('Bad2');
+    expect(out).toContain('<b>Unclosed</b>');
+  });
+
+  it('auto-linkifies plain text and preserves newlines', () => {
+    const out = renderEventDescriptionHtml('Line 1\nVisit https://openinbox.example/docs or mail a@b.test');
+    expect(out).toContain('Line 1<br>');
+    expect(out).toContain('<a href="https://openinbox.example/docs" target="_blank" rel="noopener noreferrer">https://openinbox.example/docs</a>');
+    expect(out).toContain('<a href="mailto:a@b.test" target="_blank" rel="noopener noreferrer">a@b.test</a>');
+  });
+
+  it('exports plain-text DESCRIPTION + X-ALT-DESC and imports HTML descriptions safely', () => {
+    const html = '<p><b>Team</b> sync at <a href="https://meet.example/1">Meet</a></p><ul><li>Item 1</li><li>Item 2</li></ul>';
+    const ics = serializeIcsCalendar({
+      name: 'Rich Cal',
+      events: [
+        {
+          uid: 'rich-1@test',
+          title: 'Rich Event',
+          description: html,
+          location: '',
+          startAt: Date.UTC(2026, 4, 1, 10, 0, 0),
+          endAt: Date.UTC(2026, 4, 1, 11, 0, 0),
+          allDay: false,
+          timezone: 'UTC',
+          rrule: null,
+        },
+      ],
+    });
+    expect(ics).toContain('DESCRIPTION:');
+    expect(ics).toContain('X-ALT-DESC;FMTTYPE=text/html:');
+    expect(htmlToPlainText(html)).toContain('• Item 1');
+
+    const parsed = parseIcsCalendar(ics);
+    expect(parsed.events[0].description).toContain('<b>Team</b>');
+    expect(parsed.events[0].description).toContain('target="_blank" rel="noopener noreferrer"');
+
+    // Google Calendar style HTML directly inside DESCRIPTION with XSS attempt
+    const googleStyle = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:gcal-1@test',
+      'DTSTART:20260502T100000Z',
+      'DTEND:20260502T110000Z',
+      'SUMMARY:GCal Invite',
+      'DESCRIPTION:<b>Join</b><br><script>alert(1)</script><a href="https://example.com">Link</a>',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const gParsed = parseIcsCalendar(googleStyle);
+    expect(gParsed.events[0].description).toBe('<b>Join</b><br><a href="https://example.com/" target="_blank" rel="noopener noreferrer">Link</a>');
   });
 });

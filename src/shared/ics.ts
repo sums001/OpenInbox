@@ -1,6 +1,7 @@
 // RFC 5545 iCalendar (.ics) serializer and parser.
 // Pure TypeScript shared between Worker and tests.
 import { safeTimeZone, wallClockToUtcMs } from './rrule';
+import { containsHtmlMarkup, htmlToPlainText, sanitizeDescriptionHtml } from './html-sanitize';
 
 const MS_DAY = 86_400_000;
 const MS_HOUR = 3_600_000;
@@ -135,7 +136,14 @@ export function serializeIcsCalendar(input: {
       lines.push(`DTEND:${formatUtcDateTime(Math.max(ev.endAt, ev.startAt))}`);
     }
     lines.push(`SUMMARY:${escapeIcsText(ev.title)}`);
-    if (ev.description) lines.push(`DESCRIPTION:${escapeIcsText(ev.description)}`);
+    if (ev.description) {
+      if (containsHtmlMarkup(ev.description)) {
+        lines.push(`DESCRIPTION:${escapeIcsText(htmlToPlainText(ev.description))}`);
+        lines.push(`X-ALT-DESC;FMTTYPE=text/html:${escapeIcsText(sanitizeDescriptionHtml(ev.description))}`);
+      } else {
+        lines.push(`DESCRIPTION:${escapeIcsText(ev.description)}`);
+      }
+    }
     if (ev.location) lines.push(`LOCATION:${escapeIcsText(ev.location)}`);
     if (ev.rrule) {
       const rule = ev.rrule.trim().replace(/^RRULE:/i, '');
@@ -279,6 +287,7 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
     uid: string;
     title: string;
     description: string;
+    altHtmlDescription: string | null;
     location: string;
     dtstart: { ms: number; allDay: boolean; timezone: string } | null;
     dtend: { ms: number; allDay: boolean; timezone: string } | null;
@@ -302,6 +311,7 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
           uid: '',
           title: '',
           description: '',
+          altHtmlDescription: null,
           location: '',
           dtstart: null,
           dtend: null,
@@ -327,10 +337,15 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
           } else {
             endAt = cur.dtstart.ms + (allDay ? MS_DAY : MS_HOUR);
           }
+          const description = cur.altHtmlDescription
+            ? sanitizeDescriptionHtml(cur.altHtmlDescription)
+            : containsHtmlMarkup(cur.description)
+              ? sanitizeDescriptionHtml(cur.description)
+              : cur.description;
           events.push({
             uid: cur.uid || `ics-${cur.dtstart.ms}-${events.length}`,
             title: cur.title || '(Untitled event)',
-            description: cur.description,
+            description,
             location: cur.location,
             startAt: cur.dtstart.ms,
             endAt,
@@ -365,6 +380,11 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
           break;
         case 'DESCRIPTION':
           cur.description = unescapeIcsText(prop.value);
+          break;
+        case 'X-ALT-DESC':
+          if ((prop.params.get('FMTTYPE') ?? '').toLowerCase() === 'text/html') {
+            cur.altHtmlDescription = unescapeIcsText(prop.value);
+          }
           break;
         case 'LOCATION':
           cur.location = unescapeIcsText(prop.value).trim();

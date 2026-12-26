@@ -3,6 +3,7 @@ import { all, first, run } from '../db/db';
 import { badRequest, forbidden, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
 import { expandEventOccurrences, isValidRrule, safeTimeZone } from '../../shared/rrule';
+import { containsHtmlMarkup, sanitizeDescriptionHtml } from '../../shared/html-sanitize';
 import { ensureDefaultCalendar } from './calendar-provision';
 import { getCalendarAccess } from './calendars';
 import { listSubscriptionEventsForRange } from './calendar-subscriptions';
@@ -169,6 +170,10 @@ function normalizeRrule(raw: string | null | undefined): string | null {
   return cleaned;
 }
 
+function sanitizeDescription(raw: string): string {
+  return containsHtmlMarkup(raw) ? sanitizeDescriptionHtml(raw) : raw;
+}
+
 export async function createEvent(db: D1Database, userId: number, input: CreateEventInput): Promise<EventRow> {
   const { role } = await getCalendarAccess(db, userId, input.calendarId);
   if (role !== 'owner' && role !== 'write') {
@@ -179,6 +184,7 @@ export async function createEvent(db: D1Database, userId: number, input: CreateE
   }
   const rrule = normalizeRrule(input.rrule);
   const tz = input.allDay ? 'UTC' : safeTimeZone(input.timezone);
+  const description = sanitizeDescription(input.description);
   const id = newId();
   const uid = `${id}-${crypto.randomUUID().slice(0, 8)}@openinbox`;
   const now = Date.now();
@@ -190,7 +196,7 @@ export async function createEvent(db: D1Database, userId: number, input: CreateE
     input.calendarId,
     uid,
     input.title,
-    input.description,
+    description,
     input.location,
     input.startAt,
     input.endAt,
@@ -244,7 +250,7 @@ export async function updateEvent(
      WHERE id = ?`,
     targetCalendarId,
     patch.title ?? existing.title,
-    patch.description ?? existing.description,
+    patch.description !== undefined ? sanitizeDescription(patch.description) : existing.description,
     patch.location ?? existing.location,
     startAt,
     endAt,

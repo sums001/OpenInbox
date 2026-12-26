@@ -16,7 +16,9 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Button, IconButton } from '../../components/ui/button';
-import { Field, Input, Select, Switch, Textarea } from '../../components/ui/form';
+import { Field, Input, Select, Switch } from '../../components/ui/form';
+import { renderEventDescriptionHtml } from '../../../shared/html-sanitize';
+import { DescriptionEditor } from './DescriptionEditor';
 import {
   buildRruleString,
   commonTimezones,
@@ -362,9 +364,10 @@ export function EventPopover({
           )}
 
           {event.description && (
-            <div className="max-h-40 overflow-y-auto rounded-lg border border-border bg-surface-2/70 p-2.5 text-[12.5px] whitespace-pre-wrap break-words text-fg scroll-thin">
-              {event.description}
-            </div>
+            <div
+              className="calendar-desc max-h-44 overflow-y-auto rounded-lg border border-border bg-surface-2/70 p-2.5 text-[12.5px] leading-relaxed break-words text-fg scroll-thin"
+              dangerouslySetInnerHTML={{ __html: renderEventDescriptionHtml(event.description) }}
+            />
           )}
 
           <div className="flex items-center justify-between pt-1">
@@ -514,12 +517,11 @@ export function EventPopover({
               <MapPin className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
               <Input value={form.location} onChange={(e) => set('location', e.target.value)} placeholder="Add location or video link" aria-label="Location" className="h-8 pl-8 text-xs" />
             </div>
-            <Textarea
+            <DescriptionEditor
               value={form.description}
-              onChange={(e) => set('description', e.target.value)}
+              onChange={(html) => set('description', html)}
               placeholder="Add description"
-              aria-label="Description"
-              className="min-h-[60px] text-xs"
+              compact
             />
             <Select aria-label="Recurrence" value={form.freq} onChange={(e) => set('freq', e.target.value as RecurrenceFreq)} className="h-8 text-xs">
               <option value="NONE">Does not repeat</option>
