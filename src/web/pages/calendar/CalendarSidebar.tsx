@@ -129,6 +129,7 @@ export function CalendarSidebar({
       <div className="px-3 pt-3 pb-2 max-md:pt-1.5">
         <button
           type="button"
+          data-oi-new-event-trigger="1"
           onClick={() => {
             onClose?.();
             onNewEvent();

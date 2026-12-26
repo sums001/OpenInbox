@@ -146,12 +146,12 @@ export function AnchoredSurface({
         onClose();
       }
     };
-    // Defer listener so the click that opened the popover doesn't immediately close it.
-    const t = setTimeout(() => document.addEventListener('mousedown', onPointerDown), 0);
+    // Defer listener so the click/tap that opened the popover doesn't immediately close it.
+    const t = setTimeout(() => document.addEventListener('pointerdown', onPointerDown), 0);
     document.addEventListener('keydown', onKey);
     return () => {
       clearTimeout(t);
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKey);
     };
   }, [open, onClose]);

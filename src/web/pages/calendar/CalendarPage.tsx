@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { Calendar as CalendarIcon, CalendarPlus, ChevronLeft, ChevronRight, Menu as MenuIcon, Share2, Globe, Repeat } from 'lucide-react';
 import { cn, storageGet, storageSet } from '../../lib/utils';
@@ -97,6 +97,7 @@ export default function CalendarPage() {
   const [overflowPopover, setOverflowPopover] = useState<{ day: Date; events: CalendarOccurrence[]; rect: DOMRect } | null>(null);
   const [floatingComposer, setFloatingComposer] = useState<{ open: boolean; mode: 'create' | 'edit'; eventId: number | null; initial: EventFormValues } | null>(null);
   const [pendingDragScope, setPendingDragScope] = useState<{ ev: CalendarOccurrence; newStartAt: number; newEndAt: number } | null>(null);
+  const swallowNextGridClickRef = useRef(0);
 
   const [calModal, setCalModal] = useState<{ open: boolean; calendar: CalendarRecord | null }>({ open: false, calendar: null });
   const [deletingCal, setDeletingCal] = useState<CalendarRecord | null>(null);
@@ -184,6 +185,8 @@ export default function CalendarPage() {
     (day?: Date) => {
       if (!defaultCalendarId) return;
       closePopover();
+      setOverflowPopover(null);
+      setPendingDragScope(null);
       setFloatingComposer({ open: true, mode: 'create', eventId: null, initial: makeDefaultEventForm(day) });
     },
     [defaultCalendarId, closePopover, makeDefaultEventForm],
@@ -193,7 +196,9 @@ export default function CalendarPage() {
   const openCreatePopover = useCallback(
     (day: Date, rect: DOMRect, startHour?: number, startMin = 0, allDay = false) => {
       if (!defaultCalendarId) return;
+      setFloatingComposer(null);
       setOverflowPopover(null);
+      setPendingDragScope(null);
       const initial = makeDefaultEventForm(day, startHour, startMin);
       if (allDay) initial.allDay = true;
       setPopover({ kind: 'create', initial, rect });
@@ -204,7 +209,9 @@ export default function CalendarPage() {
   const openCreateRangePopover = useCallback(
     (day: Date, startAt: number, endAt: number, rect: DOMRect) => {
       if (!defaultCalendarId) return;
+      setFloatingComposer(null);
       setOverflowPopover(null);
+      setPendingDragScope(null);
       const s = new Date(startAt);
       const e = new Date(endAt);
       const initial: EventFormValues = {
@@ -223,19 +230,54 @@ export default function CalendarPage() {
   const handleMoveOrResizeEvent = useCallback(
     (ev: CalendarOccurrence, newStartAt: number, newEndAt: number) => {
       if (ev.isRecurring || ev.rrule || ev.recurrenceParentId != null) {
+        setFloatingComposer(null);
+        closePopover();
         setPendingDragScope({ ev, newStartAt, newEndAt });
         return;
       }
       updateEvent.mutate({ id: ev.eventId, payload: { startAt: newStartAt, endAt: newEndAt, scope: 'all' } });
     },
-    [updateEvent],
+    [updateEvent, closePopover],
   );
 
   const openViewPopover = useCallback((ev: CalendarOccurrence, rect: DOMRect) => {
+    setFloatingComposer(null);
     setOverflowPopover(null);
+    setPendingDragScope(null);
     setDraftPreview(null);
     setPopover({ kind: 'view', event: ev, rect });
   }, []);
+
+  // Single-window rule: clicking/tapping the grid while any event window is open ONLY dismisses it.
+  const hasActiveEventWindow = !!popover || !!(floatingComposer?.open) || !!overflowPopover || !!pendingDragScope;
+
+  const dismissAllEventWindows = useCallback(() => {
+    closePopover();
+    setFloatingComposer(null);
+    setOverflowPopover(null);
+    setPendingDragScope(null);
+  }, [closePopover]);
+
+  const handleGridPointerDownCapture = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!hasActiveEventWindow) return;
+      dismissAllEventWindows();
+      swallowNextGridClickRef.current = Date.now() + 500;
+      e.stopPropagation();
+    },
+    [hasActiveEventWindow, dismissAllEventWindows],
+  );
+
+  const handleGridClickCapture = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!hasActiveEventWindow && Date.now() >= swallowNextGridClickRef.current) return;
+      swallowNextGridClickRef.current = 0;
+      dismissAllEventWindows();
+      e.stopPropagation();
+      e.preventDefault();
+    },
+    [hasActiveEventWindow, dismissAllEventWindows],
+  );
 
   // Support deep-link ?date=YYYY-MM-DD and CommandPalette ?new=1.
   useEffect(() => {
@@ -544,6 +586,7 @@ export default function CalendarPage() {
             <Button
               variant="primary"
               size="sm"
+              data-oi-new-event-trigger="1"
               icon={<CalendarPlus className="h-4 w-4" />}
               onClick={() => openFloatingComposer()}
               disabled={!defaultCalendarId}
@@ -556,7 +599,11 @@ export default function CalendarPage() {
         </div>
 
         {/* Active View */}
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          className="relative min-h-0 flex-1 overflow-hidden"
+          onPointerDownCapture={handleGridPointerDownCapture}
+          onClickCapture={handleGridClickCapture}
+        >
           {eventsQuery.error && (
             <div className="border-b border-danger/25 bg-danger-soft px-4 py-2 text-xs text-danger">
               Could not load events: {errorText(eventsQuery.error)}
@@ -574,6 +621,8 @@ export default function CalendarPage() {
               onMoveEvent={handleMoveOrResizeEvent}
               onOpenOverflow={(day, dayEvents, rect) => {
                 closePopover();
+                setFloatingComposer(null);
+                setPendingDragScope(null);
                 setOverflowPopover({ day, events: dayEvents, rect });
               }}
             />

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '../../lib/utils';
 import { eventOccursOnDay, eventsForDay, formatShortTime, getMonthGridDays, getWeekdayLabels, isTodayLocal, MS_DAY, type TimeFormat, type WeekStart } from './date-utils';
@@ -7,6 +7,28 @@ import { calendarChipStyle, normalizeHexColor, type CalendarOccurrence } from '.
 
 const MAX_VISIBLE = 3;
 const DRAG_THRESHOLD = 5;
+const TOUCH_TAP_SLOP = 8;
+const TOUCH_LONG_PRESS_MS = 400;
+
+interface TouchEventHold {
+  pointerId: number;
+  targetEl: HTMLButtonElement;
+  event: CalendarOccurrence;
+  originDay: Date;
+  originRect: DOMRect;
+  startX: number;
+  startY: number;
+  timerId: ReturnType<typeof setTimeout> | null;
+}
+
+interface TouchDayTap {
+  pointerId: number;
+  dayIdx: number;
+  startX: number;
+  startY: number;
+  rect: DOMRect;
+  cancelled: boolean;
+}
 
 function draftOccursOnDay(draft: DraftPreviewData, day: Date): boolean {
   const pseudo: CalendarOccurrence = {
@@ -68,10 +90,33 @@ export function MonthView({
   const weekdays = useMemo(() => getWeekdayLabels(weekStart, 'short'), [weekStart]);
   const monthIndex = anchor.getMonth();
   const dragRef = useRef<MonthDragState | null>(null);
+  const touchHoldRef = useRef<TouchEventHold | null>(null);
+  const touchDayTapRef = useRef<TouchDayTap | null>(null);
   const [drag, setDrag] = useState<MonthDragState | null>(null);
+
+  const clearTouchHold = useCallback(() => {
+    const h = touchHoldRef.current;
+    if (h?.timerId) clearTimeout(h.timerId);
+    touchHoldRef.current = null;
+  }, []);
+
+  useEffect(() => clearTouchHold, [clearTouchHold]);
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
+      const dayTap = touchDayTapRef.current;
+      if (dayTap && e.pointerId === dayTap.pointerId) {
+        if (Math.hypot(e.clientX - dayTap.startX, e.clientY - dayTap.startY) >= TOUCH_TAP_SLOP) {
+          dayTap.cancelled = true;
+        }
+      }
+      const hold = touchHoldRef.current;
+      if (hold && e.pointerId === hold.pointerId) {
+        if (Math.hypot(e.clientX - hold.startX, e.clientY - hold.startY) >= TOUCH_TAP_SLOP) {
+          clearTouchHold();
+        }
+      }
+
       const d = dragRef.current;
       if (!d || e.pointerId !== d.pointerId) return;
       const started = d.started || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) >= DRAG_THRESHOLD;
@@ -90,6 +135,26 @@ export function MonthView({
     };
 
     const onUp = (e: PointerEvent) => {
+      const dayTap = touchDayTapRef.current;
+      if (dayTap && e.pointerId === dayTap.pointerId) {
+        touchDayTapRef.current = null;
+        if (!dayTap.cancelled && days[dayTap.dayIdx]) {
+          onCreateOnDay(days[dayTap.dayIdx], dayTap.rect);
+        }
+        return;
+      }
+
+      const hold = touchHoldRef.current;
+      if (hold && e.pointerId === hold.pointerId) {
+        const dist = Math.hypot(e.clientX - hold.startX, e.clientY - hold.startY);
+        const { event: ev, originRect } = hold;
+        clearTouchHold();
+        if (dist < TOUCH_TAP_SLOP) {
+          onSelectEvent(ev, originRect);
+        }
+        return;
+      }
+
       const d = dragRef.current;
       if (!d || e.pointerId !== d.pointerId) return;
       dragRef.current = null;
@@ -129,20 +194,66 @@ export function MonthView({
       }
     };
 
+    const onCancel = (e: PointerEvent) => {
+      if (touchDayTapRef.current?.pointerId === e.pointerId) touchDayTapRef.current = null;
+      if (touchHoldRef.current?.pointerId === e.pointerId) clearTouchHold();
+      if (dragRef.current?.pointerId === e.pointerId) {
+        dragRef.current = null;
+        setDrag(null);
+      }
+    };
+
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onCancel);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
     };
-  }, [days, onSelectEvent, onMoveEvent]);
+  }, [days, clearTouchHold, onSelectEvent, onCreateOnDay, onMoveEvent]);
 
   const startDrag = (ev: CalendarOccurrence, day: Date, e: React.PointerEvent<HTMLButtonElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 && e.pointerType !== 'touch') return;
     e.stopPropagation();
     const originRect = e.currentTarget.getBoundingClientRect();
+
+    if (e.pointerType === 'touch') {
+      clearTouchHold();
+      const targetEl = e.currentTarget;
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const timerId = ev.canEdit
+        ? setTimeout(() => {
+            const active = touchHoldRef.current;
+            if (!active || active.pointerId !== pointerId) return;
+            touchHoldRef.current = null;
+            const next: MonthDragState = {
+              event: ev,
+              originDay: day,
+              originRect,
+              pointerId,
+              startX,
+              startY,
+              x: startX,
+              y: startY,
+              started: true,
+              hoverDayIdx: null,
+            };
+            dragRef.current = next;
+            setDrag(next);
+            try {
+              targetEl.setPointerCapture(pointerId);
+            } catch {
+              // ignore
+            }
+          }, TOUCH_LONG_PRESS_MS)
+        : null;
+      touchHoldRef.current = { pointerId, targetEl, event: ev, originDay: day, originRect, startX, startY, timerId };
+      return;
+    }
+
     if (!ev.canEdit) {
       onSelectEvent(ev, originRect);
       return;
@@ -186,9 +297,25 @@ export function MonthView({
             <div
               key={day.toISOString()}
               data-day-index={idx}
-              onClick={(e) => onCreateOnDay(day, e.currentTarget.getBoundingClientRect())}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'touch') {
+                  touchDayTapRef.current = {
+                    pointerId: e.pointerId,
+                    dayIdx: idx,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    rect: e.currentTarget.getBoundingClientRect(),
+                    cancelled: false,
+                  };
+                }
+              }}
+              onClick={(e) => {
+                if ((e.nativeEvent as PointerEvent).pointerType === 'touch') return;
+                onCreateOnDay(day, e.currentTarget.getBoundingClientRect());
+              }}
               className={cn(
-                'group flex min-h-0 min-w-0 cursor-pointer flex-col border-r border-b border-border p-1 transition-colors hover:bg-surface-2/40 sm:p-1.5',
+                'group flex min-h-0 min-w-0 cursor-pointer touch-pan-y flex-col border-r border-b border-border p-1 transition-colors hover:bg-surface-2/40 sm:p-1.5',
+                drag?.started && 'touch-none',
                 (idx + 1) % 7 === 0 && 'border-r-0',
                 idx >= 35 && 'border-b-0',
                 !inMonth && 'bg-bg/50',
@@ -221,9 +348,13 @@ export function MonthView({
                       className={cn(
                         'flex w-full items-center gap-1 rounded-[5px] border px-1.5 py-[2px] text-left text-[11px] leading-tight font-medium transition-opacity hover:opacity-85',
                         ev.canEdit ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
-                        isDragged && 'opacity-35',
+                        drag?.started ? 'touch-none' : 'touch-pan-y',
+                        isDragged && 'pointer-events-none border-dashed opacity-25',
                       )}
-                      style={calendarChipStyle(ev.calendarColor)}
+                      style={{
+                        ...calendarChipStyle(ev.calendarColor),
+                        ...(isDragged ? { borderStyle: 'dashed' } : {}),
+                      }}
                     >
                       {!ev.allDay && (
                         <span

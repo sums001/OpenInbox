@@ -45,6 +45,28 @@ export function EventFloatingComposer({
     }
   }, [open, initial]);
 
+  useEffect(() => {
+    if (!open || minimized) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('[data-oi-floating-composer]') ||
+        target.closest('[data-oi-new-event-trigger]') ||
+        target.closest('[role="dialog"]') ||
+        target.closest('[role="tooltip"]')
+      ) {
+        return;
+      }
+      onClose();
+    };
+    const t = setTimeout(() => document.addEventListener('pointerdown', onPointerDown), 0);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [open, minimized, onClose]);
+
   if (!open) return null;
 
   const set = <K extends keyof EventFormValues>(key: K, val: EventFormValues[K]) => {
