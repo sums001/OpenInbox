@@ -5,17 +5,19 @@ import { Button } from '../../components/ui/button';
 import { EmptyState } from '../../components/ui/misc';
 import { htmlToPlainText } from '../../../shared/html-sanitize';
 import { formatRruleSummary } from '../../../shared/rrule';
-import { addDaysLocal, eventsForDay, formatShortTime, isTodayLocal, startOfDayLocal } from './date-utils';
+import { addDaysLocal, eventsForDay, formatShortTime, isTodayLocal, startOfDayLocal, type TimeFormat } from './date-utils';
 import { calendarChipStyle, normalizeHexColor, type CalendarOccurrence } from './types';
 
 export function AgendaView({
   anchor,
   events,
+  timeFormat = '24h',
   onSelectEvent,
   onNewEvent,
 }: {
   anchor: Date;
   events: CalendarOccurrence[];
+  timeFormat?: TimeFormat;
   onSelectEvent: (event: CalendarOccurrence, anchorRect: DOMRect) => void;
   onNewEvent: () => void;
 }) {
@@ -84,8 +86,8 @@ export function AgendaView({
                           <span className="font-medium text-fg">All day</span>
                         ) : (
                           <>
-                            <div className="font-medium text-fg">{formatShortTime(ev.startAt)}</div>
-                            <div>{formatShortTime(ev.endAt)}</div>
+                            <div className="font-medium text-fg">{formatShortTime(ev.startAt, timeFormat)}</div>
+                            <div>{formatShortTime(ev.endAt, timeFormat)}</div>
                           </>
                         )}
                       </div>

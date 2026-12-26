@@ -3,8 +3,9 @@ import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { currentUser } from '../auth/middleware';
 import { all, first, run } from '../db/db';
+import { loadSettings } from '../db/settings';
 import { randomToken } from '../lib/crypto';
-import { badRequest, forbidden, notFound } from '../lib/errors';
+import { badRequest, forbidden, HttpError, notFound } from '../lib/errors';
 import { body, intParam } from '../lib/validate';
 import { serializeIcsCalendar } from '../../shared/ics';
 import {
@@ -13,11 +14,13 @@ import {
   calendarEventPatchSchema,
   calendarIcsTokenSchema,
   calendarPatchSchema,
+  calendarPreferencesSchema,
   calendarShareCreateSchema,
   calendarSharePatchSchema,
   calendarSubscriptionCreateSchema,
   calendarSubscriptionPatchSchema,
 } from '../../shared/schemas';
+import { ensureDefaultCalendar } from '../services/calendar-provision';
 import { createCalendar, deleteCalendar, getCalendarAccess, getCalendarDtoForUser, listCalendarsForUser, updateCalendar } from '../services/calendars';
 import { createEvent, deleteEvent, listEventsForRange, updateEvent, type EventRow } from '../services/calendar-events';
 import { addShare, listShares, removeShare, updateShare } from '../services/calendar-shares';
@@ -38,6 +41,8 @@ export const calendar = new Hono<AppBindings>();
 export const calendarPublicIcs = new Hono<AppBindings>();
 
 calendarPublicIcs.get('/:token', async (c) => {
+  const settings = await loadSettings(c.env.DB);
+  if (settings.calendarGlobalEnabled !== 1) throw notFound('Calendar feed not found.');
   const token = c.req.param('token').replace(/\.ics$/i, '');
   if (!/^[A-Za-z0-9_-]{24,128}$/.test(token)) throw notFound('Calendar feed not found.');
   const cal = await first<{ id: number; name: string; description: string }>(
@@ -84,6 +89,63 @@ calendarPublicIcs.get('/:token', async (c) => {
       'Cache-Control': 'private, no-cache',
     },
   });
+});
+
+// Block all authenticated Calendar endpoints when the admin kill switch is active.
+calendar.use('*', async (c, next) => {
+  const settings = c.get('settings');
+  if (settings.calendarGlobalEnabled !== 1) {
+    throw forbidden('Calendar is disabled on this instance.');
+  }
+  await next();
+});
+
+// Opt-in / opt-out & regional preferences (allowed before calendarEnabled === true).
+calendar.post('/enable', async (c) => {
+  const user = currentUser(c);
+  await run(c.env.DB, 'UPDATE users SET calendar_enabled = 1 WHERE id = ?', user.id);
+  await ensureDefaultCalendar(c.env.DB, user.id);
+  return c.json({ ok: true, calendarEnabled: true });
+});
+
+calendar.post('/disable', async (c) => {
+  const user = currentUser(c);
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM calendar_events WHERE calendar_id IN (SELECT id FROM calendars WHERE owner_user_id = ?)').bind(user.id),
+    c.env.DB.prepare('DELETE FROM calendar_shares WHERE calendar_id IN (SELECT id FROM calendars WHERE owner_user_id = ?)').bind(user.id),
+    c.env.DB.prepare('DELETE FROM calendar_shares WHERE shared_with_user_id = ?').bind(user.id),
+    c.env.DB.prepare('DELETE FROM calendar_subscriptions WHERE user_id = ?').bind(user.id),
+    c.env.DB.prepare('DELETE FROM calendars WHERE owner_user_id = ?').bind(user.id),
+    c.env.DB.prepare('UPDATE users SET calendar_enabled = 0 WHERE id = ?').bind(user.id),
+  ]);
+  return c.json({ ok: true, calendarEnabled: false });
+});
+
+calendar.patch('/preferences', async (c) => {
+  const user = currentUser(c);
+  const input = await body(c, calendarPreferencesSchema);
+  const weekStart = input.weekStart ?? user.calendarWeekStart;
+  const timeFormat = input.timeFormat ?? user.calendarTimeFormat;
+  await run(c.env.DB, 'UPDATE users SET calendar_week_start = ?, calendar_time_format = ? WHERE id = ?', weekStart, timeFormat, user.id);
+  return c.json({ weekStart, timeFormat });
+});
+
+// Require explicit user opt-in for all calendar data endpoints.
+calendar.use('*', async (c, next) => {
+  const path = new URL(c.req.url).pathname;
+  if (
+    path.endsWith('/calendar/enable') ||
+    path.endsWith('/calendar/disable') ||
+    path.endsWith('/calendar/preferences')
+  ) {
+    await next();
+    return;
+  }
+  const user = currentUser(c);
+  if (user.calendarEnabled !== true) {
+    throw new HttpError(403, 'calendar_not_enabled', 'Enable Calendar first.');
+  }
+  await next();
 });
 
 calendar.get('/calendars', async (c) => {

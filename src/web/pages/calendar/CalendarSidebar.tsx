@@ -21,10 +21,8 @@ import { LogoMark } from '../../components/Logo';
 import { useSession } from '../../lib/session';
 import { Menu, MenuItem, MenuSeparator } from '../../components/ui/overlay';
 import { Tooltip } from '../../components/ui/tooltip';
-import { eventOccursOnDay, getMonthGridDays, isSameDayLocal, isTodayLocal } from './date-utils';
+import { eventOccursOnDay, getMonthGridDays, getWeekdayLabels, isSameDayLocal, isTodayLocal, type WeekStart } from './date-utils';
 import { normalizeHexColor, type CalendarOccurrence, type CalendarRecord, type CalendarSubscriptionRecord } from './types';
-
-const WEEKDAYS_MINI = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
 function ColorCheckbox({ color, checked, onToggle, label }: { color: string; checked: boolean; onToggle: () => void; label: string }) {
   const hex = normalizeHexColor(color);
@@ -51,6 +49,7 @@ function ColorCheckbox({ color, checked, onToggle, label }: { color: string; che
 
 export function CalendarSidebar({
   activeDate,
+  weekStart = 'monday',
   onSelectDate,
   calendars,
   subscriptions,
@@ -73,6 +72,7 @@ export function CalendarSidebar({
   onClose,
 }: {
   activeDate: Date;
+  weekStart?: WeekStart;
   onSelectDate: (d: Date) => void;
   calendars: CalendarRecord[];
   subscriptions: CalendarSubscriptionRecord[];
@@ -105,7 +105,8 @@ export function CalendarSidebar({
     );
   }, [activeDate]);
 
-  const miniDays = useMemo(() => getMonthGridDays(miniMonth), [miniMonth]);
+  const miniDays = useMemo(() => getMonthGridDays(miniMonth, weekStart), [miniMonth, weekStart]);
+  const miniWeekdays = useMemo(() => getWeekdayLabels(weekStart, 'narrow'), [weekStart]);
   const owned = useMemo(() => calendars.filter((c) => c.isOwner), [calendars]);
   const shared = useMemo(() => calendars.filter((c) => !c.isOwner), [calendars]);
 
@@ -163,7 +164,7 @@ export function CalendarSidebar({
             </div>
           </div>
           <div className="grid grid-cols-7 gap-y-0.5 text-center">
-            {WEEKDAYS_MINI.map((w, i) => (
+            {miniWeekdays.map((w, i) => (
               <div key={i} className="py-1 text-[10.5px] font-medium text-faint">
                 {w}
               </div>

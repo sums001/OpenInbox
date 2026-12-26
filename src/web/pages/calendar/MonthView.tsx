@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '../../lib/utils';
-import { eventOccursOnDay, eventsForDay, formatShortTime, getMonthGridDays, isTodayLocal, MS_DAY } from './date-utils';
+import { eventOccursOnDay, eventsForDay, formatShortTime, getMonthGridDays, getWeekdayLabels, isTodayLocal, MS_DAY, type TimeFormat, type WeekStart } from './date-utils';
 import type { DraftPreviewData } from './EventPopover';
 import { calendarChipStyle, normalizeHexColor, type CalendarOccurrence } from './types';
 
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MAX_VISIBLE = 3;
 const DRAG_THRESHOLD = 5;
 
@@ -47,6 +46,8 @@ interface MonthDragState {
 export function MonthView({
   anchor,
   events,
+  weekStart = 'monday',
+  timeFormat = '24h',
   draftPreview,
   onSelectEvent,
   onCreateOnDay,
@@ -55,13 +56,16 @@ export function MonthView({
 }: {
   anchor: Date;
   events: CalendarOccurrence[];
+  weekStart?: WeekStart;
+  timeFormat?: TimeFormat;
   draftPreview?: DraftPreviewData | null;
   onSelectEvent: (event: CalendarOccurrence, anchorRect: DOMRect) => void;
   onCreateOnDay: (day: Date, anchorRect: DOMRect) => void;
   onMoveEvent: (event: CalendarOccurrence, newStartAt: number, newEndAt: number) => void;
   onOpenOverflow: (day: Date, dayEvents: CalendarOccurrence[], anchorRect: DOMRect) => void;
 }) {
-  const days = useMemo(() => getMonthGridDays(anchor), [anchor]);
+  const days = useMemo(() => getMonthGridDays(anchor, weekStart), [anchor, weekStart]);
+  const weekdays = useMemo(() => getWeekdayLabels(weekStart, 'short'), [weekStart]);
   const monthIndex = anchor.getMonth();
   const dragRef = useRef<MonthDragState | null>(null);
   const [drag, setDrag] = useState<MonthDragState | null>(null);
@@ -162,7 +166,7 @@ export function MonthView({
   return (
     <div className={cn('flex h-full min-h-0 flex-col bg-surface', drag?.started && 'select-none')}>
       <div className="grid shrink-0 grid-cols-7 border-b border-border bg-bg/60">
-        {WEEKDAYS.map((w) => (
+        {weekdays.map((w) => (
           <div key={w} className="border-r border-border/60 px-2 py-2 text-center text-[11px] font-semibold tracking-wide text-faint uppercase last:border-r-0 sm:text-left">
             {w}
           </div>
@@ -230,7 +234,7 @@ export function MonthView({
                       <span className="min-w-0 flex-1 truncate">
                         {!ev.allDay && (
                           <span className="mr-1 hidden font-normal opacity-80 tabular-nums lg:inline">
-                            {formatShortTime(ev.startAt)}
+                            {formatShortTime(ev.startAt, timeFormat)}
                           </span>
                         )}
                         {ev.title}

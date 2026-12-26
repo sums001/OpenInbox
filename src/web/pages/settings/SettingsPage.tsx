@@ -1,7 +1,8 @@
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router';
-import { Braces, CalendarClock, Download, Forward, Funnel, MonitorSmartphone, Palette, PenLine, ShieldCheck, Tag, UserRound } from 'lucide-react';
+import { Braces, Calendar, CalendarClock, Download, Forward, Funnel, MonitorSmartphone, Palette, PenLine, ShieldCheck, Tag, UserRound } from 'lucide-react';
+import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { AppearanceSettings, DevicesSettings, ProfileSettings, SecuritySettings } from './AccountSettings';
+import { AppearanceSettings, CalendarUserSettings, DevicesSettings, ProfileSettings, SecuritySettings } from './AccountSettings';
 import { MAIL_SECTIONS, MailboxSettings, type MailSection } from './MailboxSettings';
 import { ApiKeysSettings } from './ApiKeysSettings';
 
@@ -25,6 +26,9 @@ const MAIL_ICONS: Record<MailSection, typeof UserRound> = {
 export default function SettingsPage() {
   // Mail sections keep the chosen inbox (?inbox=) when switching between them.
   const { search } = useLocation();
+  const { data: session } = useSession();
+  const showCalendar = session?.calendarGlobalEnabled !== false;
+  const accountItems = showCalendar ? [...ACCOUNT, { to: 'calendar', label: 'Calendar', Icon: Calendar, element: <CalendarUserSettings /> }] : ACCOUNT;
   const link = (to: string, label: string, Icon: typeof UserRound, keep = '') => (
     <NavLink
       key={to}
@@ -46,7 +50,7 @@ export default function SettingsPage() {
       <aside className="shrink-0 border-b border-border md:w-[232px] md:border-r md:border-b-0">
         <nav className="scroll-thin flex gap-px overflow-x-auto p-2 md:flex-col md:px-2.5 md:py-3.5">
           {heading('Account', true)}
-          {ACCOUNT.map((a) => link(a.to, a.label, a.Icon))}
+          {accountItems.map((a) => link(a.to, a.label, a.Icon))}
           {heading('Mail')}
           {MAIL_SECTIONS.map((m) => link(m.id, m.label, MAIL_ICONS[m.id], search))}
         </nav>
@@ -54,7 +58,7 @@ export default function SettingsPage() {
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-4 pt-6 pb-12 sm:px-8 lg:pt-8">
           <Routes>
-            {ACCOUNT.map((a) => (
+            {accountItems.map((a) => (
               <Route key={a.to} path={a.to} element={a.element} />
             ))}
             {MAIL_SECTIONS.map((m) => (

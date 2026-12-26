@@ -1,5 +1,8 @@
 import type { CalendarOccurrence, CalendarView, RecurrenceEndType, RecurrenceFreq } from './types';
 
+export type WeekStart = 'monday' | 'sunday';
+export type TimeFormat = '24h' | '12h';
+
 export const MS_MINUTE = 60_000;
 export const MS_HOUR = 3_600_000;
 export const MS_DAY = 86_400_000;
@@ -58,22 +61,32 @@ export function isTodayLocal(d: Date): boolean {
   return isSameDayLocal(d, new Date());
 }
 
-// Sunday-start week.
-export function startOfWeekLocal(d: Date): Date {
+// Week start helper (Monday or Sunday).
+export function startOfWeekLocal(d: Date, weekStart: WeekStart = 'monday'): Date {
   const s = startOfDayLocal(d);
-  s.setDate(s.getDate() - s.getDay());
+  const diff = weekStart === 'monday' ? (s.getDay() + 6) % 7 : s.getDay();
+  s.setDate(s.getDate() - diff);
   return s;
 }
 
-export function getWeekDays(anchor: Date): Date[] {
-  const start = startOfWeekLocal(anchor);
+export function getWeekDays(anchor: Date, weekStart: WeekStart = 'monday'): Date[] {
+  const start = startOfWeekLocal(anchor, weekStart);
   return Array.from({ length: 7 }, (_, i) => addDaysLocal(start, i));
 }
 
-// Always returns 42 days (6 rows x 7 cols) starting on the Sunday of the first week containing day 1.
-export function getMonthGridDays(anchor: Date): Date[] {
+export function getWeekdayLabels(weekStart: WeekStart = 'monday', style: 'short' | 'narrow' = 'short'): string[] {
+  if (style === 'narrow') {
+    return weekStart === 'monday' ? ['M', 'T', 'W', 'T', 'F', 'S', 'S'] : ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+  }
+  return weekStart === 'monday'
+    ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+    : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+}
+
+// Always returns 42 days (6 rows x 7 cols) starting on the first day of the week containing day 1.
+export function getMonthGridDays(anchor: Date, weekStart: WeekStart = 'monday'): Date[] {
   const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
-  const start = startOfWeekLocal(first);
+  const start = startOfWeekLocal(first, weekStart);
   return Array.from({ length: 42 }, (_, i) => addDaysLocal(start, i));
 }
 
@@ -94,16 +107,16 @@ export function addPeriod(view: CalendarView, anchor: Date, delta: number): Date
 }
 
 // Returns the [startMs, endMs] window to query for the active view (padded slightly for all-day UTC boundaries).
-export function viewDateRange(view: CalendarView, anchor: Date): { startMs: number; endMs: number } {
+export function viewDateRange(view: CalendarView, anchor: Date, weekStart: WeekStart = 'monday'): { startMs: number; endMs: number } {
   if (view === 'month') {
-    const days = getMonthGridDays(anchor);
+    const days = getMonthGridDays(anchor, weekStart);
     return {
       startMs: startOfDayLocal(days[0]).getTime() - MS_DAY,
       endMs: endOfDayLocal(days[days.length - 1]).getTime() + MS_DAY,
     };
   }
   if (view === 'week') {
-    const days = getWeekDays(anchor);
+    const days = getWeekDays(anchor, weekStart);
     return {
       startMs: startOfDayLocal(days[0]).getTime() - MS_DAY,
       endMs: endOfDayLocal(days[6]).getTime() + MS_DAY,
@@ -123,12 +136,12 @@ export function viewDateRange(view: CalendarView, anchor: Date): { startMs: numb
   };
 }
 
-export function formatToolbarTitle(view: CalendarView, anchor: Date): string {
+export function formatToolbarTitle(view: CalendarView, anchor: Date, weekStart: WeekStart = 'monday'): string {
   if (view === 'month') {
     return anchor.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
   if (view === 'week') {
-    const days = getWeekDays(anchor);
+    const days = getWeekDays(anchor, weekStart);
     const first = days[0];
     const last = days[6];
     if (first.getFullYear() !== last.getFullYear()) {
@@ -149,16 +162,20 @@ export function formatToolbarTitle(view: CalendarView, anchor: Date): string {
   return `${anchor.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
 }
 
-export function formatHourLabel(hour: number): string {
-  const d = new Date(2026, 0, 1, hour, 0, 0, 0);
-  return d.toLocaleTimeString(undefined, { hour: 'numeric' });
+export function formatHourLabel(hour: number, timeFormat: TimeFormat = '24h'): string {
+  if (timeFormat === '24h') return `${pad2(hour)}:00`;
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  const period = hour < 12 ? 'AM' : 'PM';
+  return `${h12} ${period}`;
 }
 
-export function formatShortTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+export function formatShortTime(ms: number, timeFormat: TimeFormat = '24h'): string {
+  const d = new Date(ms);
+  if (timeFormat === '24h') return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
-export function formatTimeRange(startAt: number, endAt: number, allDay: boolean): string {
+export function formatTimeRange(startAt: number, endAt: number, allDay: boolean, timeFormat: TimeFormat = '24h'): string {
   if (allDay) {
     const startUtc = new Date(startAt);
     const endInclusiveUtc = new Date(Math.max(startAt, endAt - MS_DAY));
@@ -174,9 +191,9 @@ export function formatTimeRange(startAt: number, endAt: number, allDay: boolean)
   const end = new Date(endAt);
   const sameDay = isSameDayLocal(start, end);
   if (sameDay) {
-    return `${start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} · ${formatShortTime(startAt)} – ${formatShortTime(endAt)}`;
+    return `${start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} · ${formatShortTime(startAt, timeFormat)} – ${formatShortTime(endAt, timeFormat)}`;
   }
-  return `${start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${formatShortTime(startAt)} – ${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${formatShortTime(endAt)}`;
+  return `${start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${formatShortTime(startAt, timeFormat)} – ${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${formatShortTime(endAt, timeFormat)}`;
 }
 
 // Determines whether an occurrence intersects a given local calendar day.

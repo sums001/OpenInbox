@@ -23,11 +23,13 @@ import { DescriptionEditor } from './DescriptionEditor';
 import { RecurrencePicker } from './RecurrencePicker';
 import {
   commonTimezones,
+  formatShortTime,
   formatTimeRange,
   localTimezone,
   MS_DAY,
   parseDateInputUtc,
   parseLocalDateTime,
+  type TimeFormat,
 } from './date-utils';
 import {
   calendarChipStyle,
@@ -207,6 +209,7 @@ export function EventPopover({
   event,
   initialForm,
   calendars,
+  timeFormat = '24h',
   saving,
   deleting,
   onDraftChange,
@@ -222,6 +225,7 @@ export function EventPopover({
   event?: CalendarOccurrence | null;
   initialForm?: EventFormValues;
   calendars: CalendarRecord[];
+  timeFormat?: TimeFormat;
   saving?: boolean;
   deleting?: boolean;
   onDraftChange?: (patch: DraftPreviewData) => void;
@@ -288,7 +292,7 @@ export function EventPopover({
           />
           <div className="min-w-0 flex-1">
             <h2 className="text-[15.5px] leading-snug font-semibold break-words text-fg">{event.title}</h2>
-            <p className="mt-0.5 text-xs text-muted">{formatTimeRange(event.startAt, event.endAt, event.allDay)}</p>
+            <p className="mt-0.5 text-xs text-muted">{formatTimeRange(event.startAt, event.endAt, event.allDay, timeFormat)}</p>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
             {event.canEdit && (
@@ -614,6 +618,7 @@ export function DayOverflowPopover({
   day,
   anchorRect,
   events,
+  timeFormat = '24h',
   onClose,
   onSelectEvent,
   onCreateOnDay,
@@ -621,6 +626,7 @@ export function DayOverflowPopover({
   day: Date | null;
   anchorRect: DOMRect | null;
   events: CalendarOccurrence[];
+  timeFormat?: TimeFormat;
   onClose: () => void;
   onSelectEvent: (ev: CalendarOccurrence, rect: DOMRect) => void;
   onCreateOnDay: (day: Date, rect: DOMRect) => void;
@@ -676,7 +682,7 @@ export function DayOverflowPopover({
             <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: normalizeHexColor(ev.calendarColor) }} />
             <span className="min-w-0 flex-1 truncate font-medium">{ev.title}</span>
             <span className="shrink-0 opacity-80 tabular-nums">
-              {ev.allDay ? 'All day' : new Date(ev.startAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+              {ev.allDay ? 'All day' : formatShortTime(ev.startAt, timeFormat)}
             </span>
           </button>
         ))}

@@ -6,7 +6,6 @@ import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { expandEventOccurrences, isValidRrule, safeTimeZone } from '../../shared/rrule';
 import { containsHtmlMarkup, sanitizeDescriptionHtml } from '../../shared/html-sanitize';
-import { ensureDefaultCalendar } from './calendar-provision';
 import { getCalendarAccess } from './calendars';
 import { listSubscriptionEventsForRange } from './calendar-subscriptions';
 
@@ -93,7 +92,6 @@ export async function listEventsForRange(
   if (endMs - startMs > MAX_RANGE_MS) {
     throw badRequest('Date range cannot exceed 400 days.');
   }
-  await ensureDefaultCalendar(db, userId);
 
   const rows = await all<EventJoinRow>(
     db,

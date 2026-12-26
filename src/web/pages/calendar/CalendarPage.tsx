@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
-import { CalendarPlus, ChevronLeft, ChevronRight, Menu as MenuIcon } from 'lucide-react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { Calendar as CalendarIcon, CalendarPlus, ChevronLeft, ChevronRight, Menu as MenuIcon, Share2, Globe, Repeat } from 'lucide-react';
 import { cn, storageGet, storageSet } from '../../lib/utils';
-import { errorText } from '../../lib/api';
+import { errorText, post } from '../../lib/api';
+import { useRefreshSession, useSession } from '../../lib/session';
 import { Button, IconButton } from '../../components/ui/button';
 import { SegmentedControl, Select } from '../../components/ui/form';
-import { Alert, PageSpinner, Spinner } from '../../components/ui/misc';
-import { ConfirmDialog } from '../../components/ui/overlay';
+import { Alert, Card, PageSpinner, Spinner } from '../../components/ui/misc';
+import { ConfirmDialog, useToast } from '../../components/ui/overlay';
 import { singleKeysOn } from '../mail/CommandPalette';
 import { AgendaView } from './AgendaView';
 import {
@@ -72,6 +73,17 @@ type PopoverState =
   | { kind: 'edit'; event: CalendarOccurrence; initial: EventFormValues; rect: DOMRect };
 
 export default function CalendarPage() {
+  const { data: session } = useSession();
+  const refreshSession = useRefreshSession();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [setupBusy, setSetupBusy] = useState<'enable' | 'disable' | null>(null);
+  const calendarUserState = session?.user?.calendarEnabled;
+  const calendarGlobalEnabled = session?.calendarGlobalEnabled !== false;
+  const weekStart = session?.user?.calendarWeekStart ?? 'monday';
+  const timeFormat = session?.user?.calendarTimeFormat ?? '24h';
+  const calendarActive = calendarGlobalEnabled && calendarUserState === true;
+
   const [searchParams, setSearchParams] = useSearchParams();
   const [view, setViewState] = useState<CalendarView>(() => {
     const saved = storageGet<string>(VIEW_KEY, 'month');
@@ -102,9 +114,9 @@ export default function CalendarPage() {
     setOverflowPopover(null);
   }, []);
 
-  const range = useMemo(() => viewDateRange(view, anchor), [view, anchor]);
-  const calendarsQuery = useCalendars();
-  const eventsQuery = useCalendarEvents(range.startMs, range.endMs);
+  const range = useMemo(() => viewDateRange(view, anchor, weekStart), [view, anchor, weekStart]);
+  const calendarsQuery = useCalendars(calendarActive);
+  const eventsQuery = useCalendarEvents(range.startMs, range.endMs, calendarActive);
 
   const toggleCalendar = useToggleCalendarVisibility();
   const createCalendar = useCreateCalendar();
@@ -311,6 +323,76 @@ export default function CalendarPage() {
     deletingSub,
   ]);
 
+  if (!session) return <PageSpinner />;
+  if (!calendarGlobalEnabled || calendarUserState === false) {
+    return <Navigate to="/mail" replace />;
+  }
+  if (calendarUserState === null) {
+    const handleEnable = async () => {
+      setSetupBusy('enable');
+      try {
+        await post('/calendar/enable');
+        await refreshSession();
+        toast.success('Calendar enabled');
+      } catch (e) {
+        toast.error(errorText(e));
+      } finally {
+        setSetupBusy(null);
+      }
+    };
+    const handleDisable = async () => {
+      setSetupBusy('disable');
+      try {
+        await post('/calendar/disable');
+        await refreshSession();
+        navigate('/mail', { replace: true });
+      } catch (e) {
+        toast.error(errorText(e));
+      } finally {
+        setSetupBusy(null);
+      }
+    };
+    return (
+      <div className="flex h-full items-center justify-center bg-bg p-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
+        <Card className="w-full max-w-lg p-6 sm:p-8">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary-soft text-primary-text">
+            <CalendarIcon className="h-5 w-5" />
+          </div>
+          <h1 className="mt-4 text-xl font-semibold tracking-[-0.02em] text-fg">Set up Calendar</h1>
+          <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">
+            Calendar is opt-in — no calendars or database rows are created until you enable it.
+          </p>
+          <ul className="mt-5 space-y-3 text-[13px] text-fg">
+            <li className="flex items-start gap-2.5">
+              <CalendarPlus className="mt-0.5 h-4 w-4 shrink-0 text-primary-text" />
+              <span><strong>Multiple calendars & recurrence</strong> — organize events with custom colors, rich notes, and flexible repeating rules.</span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <Share2 className="mt-0.5 h-4 w-4 shrink-0 text-primary-text" />
+              <span><strong>Cross-domain sharing</strong> — share view or edit access with anyone on this OpenInbox instance.</span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <Globe className="mt-0.5 h-4 w-4 shrink-0 text-primary-text" />
+              <span><strong>.ics feeds & subscriptions</strong> — subscribe to external calendars and publish read-only shareable .ics links.</span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <Repeat className="mt-0.5 h-4 w-4 shrink-0 text-primary-text" />
+              <span><strong>Easy to turn off</strong> — disable anytime in Account Settings to hide Calendar and wipe your calendar data.</span>
+            </li>
+          </ul>
+          <div className="mt-6 flex flex-wrap items-center gap-2.5">
+            <Button variant="primary" loading={setupBusy === 'enable'} disabled={setupBusy !== null} onClick={handleEnable}>
+              Enable Calendar
+            </Button>
+            <Button variant="secondary" loading={setupBusy === 'disable'} disabled={setupBusy !== null} onClick={handleDisable}>
+              Disable Calendar
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   if (calendarsQuery.isLoading) return <PageSpinner />;
 
   if (calendarsQuery.error) {
@@ -324,7 +406,7 @@ export default function CalendarPage() {
     );
   }
 
-  const title = formatToolbarTitle(view, anchor);
+  const title = formatToolbarTitle(view, anchor, weekStart);
   const savingEvent = createEvent.isPending || updateEvent.isPending;
   const savingCal = createCalendar.isPending || updateCalendar.isPending;
 
@@ -375,6 +457,7 @@ export default function CalendarPage() {
       >
         <CalendarSidebar
           activeDate={anchor}
+          weekStart={weekStart}
           onSelectDate={(d) => setAnchor(d)}
           calendars={calendars}
           subscriptions={subscriptions}
@@ -474,6 +557,8 @@ export default function CalendarPage() {
             <MonthView
               anchor={anchor}
               events={events}
+              weekStart={weekStart}
+              timeFormat={timeFormat}
               draftPreview={popover?.kind === 'create' ? draftPreview : null}
               onSelectEvent={openViewPopover}
               onCreateOnDay={(d, rect) => openCreatePopover(d, rect, 9, 0, true)}
@@ -489,6 +574,8 @@ export default function CalendarPage() {
               mode="week"
               anchor={anchor}
               events={events}
+              weekStart={weekStart}
+              timeFormat={timeFormat}
               draftPreview={popover?.kind === 'create' ? draftPreview : null}
               onSelectEvent={openViewPopover}
               onCreateRange={openCreateRangePopover}
@@ -504,6 +591,8 @@ export default function CalendarPage() {
               mode="day"
               anchor={anchor}
               events={events}
+              weekStart={weekStart}
+              timeFormat={timeFormat}
               draftPreview={popover?.kind === 'create' ? draftPreview : null}
               onSelectEvent={openViewPopover}
               onCreateRange={openCreateRangePopover}
@@ -514,6 +603,7 @@ export default function CalendarPage() {
             <AgendaView
               anchor={anchor}
               events={events}
+              timeFormat={timeFormat}
               onSelectEvent={openViewPopover}
               onNewEvent={() => openFloatingComposer()}
             />
@@ -529,6 +619,7 @@ export default function CalendarPage() {
         event={popover && (popover.kind === 'view' || popover.kind === 'edit') ? popover.event : null}
         initialForm={popover && (popover.kind === 'create' || popover.kind === 'edit') ? popover.initial : undefined}
         calendars={writableCalendars}
+        timeFormat={timeFormat}
         saving={savingEvent}
         deleting={deleteEvent.isPending}
         onDraftChange={popover?.kind === 'create' ? setDraftPreview : undefined}
@@ -623,6 +714,7 @@ export default function CalendarPage() {
         day={overflowPopover?.day ?? null}
         anchorRect={overflowPopover?.rect ?? null}
         events={overflowPopover?.events ?? []}
+        timeFormat={timeFormat}
         onClose={() => setOverflowPopover(null)}
         onSelectEvent={openViewPopover}
         onCreateOnDay={(d, rect) => openCreatePopover(d, rect, 9, 0, true)}

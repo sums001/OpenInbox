@@ -25,6 +25,7 @@ export interface AppSettings {
   senderLogos: SenderLogosPolicy;
   tracking: TrackingPolicy;
   autoDomains: AutoDomainsPolicy;
+  calendarGlobalEnabled: number;
   keyCheck: string | null; // a known value encrypted at setup, to detect a changed ENCRYPTION_KEY
   keyGeneratedAt: number | null; // set when setup generated ENCRYPTION_KEY instead of the deployer
 }
@@ -51,11 +52,12 @@ const KEYS: Record<keyof AppSettings, string> = {
   senderLogos: 'mail.sender_logos',
   tracking: 'mail.tracking',
   autoDomains: 'domains.auto',
+  calendarGlobalEnabled: 'calendar_global_enabled',
   keyCheck: 'crypto.key_check',
   keyGeneratedAt: 'crypto.key_generated_at',
 };
 
-const NUMERIC = new Set<keyof AppSettings>(['setupCompletedAt', 'keyGeneratedAt', 'maxInboundMb', 'trashRetentionDays', 'spamRetentionDays']);
+const NUMERIC = new Set<keyof AppSettings>(['setupCompletedAt', 'keyGeneratedAt', 'maxInboundMb', 'trashRetentionDays', 'spamRetentionDays', 'calendarGlobalEnabled']);
 
 const DEFAULTS: AppSettings = {
   setupCompletedAt: null,
@@ -79,6 +81,7 @@ const DEFAULTS: AppSettings = {
   senderLogos: DEFAULT_SETTINGS.senderLogos,
   tracking: DEFAULT_SETTINGS.tracking,
   autoDomains: DEFAULT_SETTINGS.autoDomains,
+  calendarGlobalEnabled: 1,
   keyCheck: null,
   keyGeneratedAt: null,
 };

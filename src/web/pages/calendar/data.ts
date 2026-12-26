@@ -15,21 +15,23 @@ interface CalendarsResponse {
   subscriptions: CalendarSubscriptionRecord[];
 }
 
-export function useCalendars() {
+export function useCalendars(enabled = true) {
   return useQuery({
     queryKey: CALENDAR_KEYS.calendars,
     queryFn: ({ signal }) => get<CalendarsResponse>('/calendar/calendars', signal),
     staleTime: 30_000,
+    enabled,
   });
 }
 
-export function useCalendarEvents(startMs: number, endMs: number) {
+export function useCalendarEvents(startMs: number, endMs: number, enabled = true) {
   return useQuery({
     queryKey: CALENDAR_KEYS.events(startMs, endMs),
     queryFn: ({ signal }) =>
       get<{ events: CalendarOccurrence[] }>(`/calendar/events?start=${encodeURIComponent(String(startMs))}&end=${encodeURIComponent(String(endMs))}`, signal),
     placeholderData: keepPreviousData,
     staleTime: 15_000,
+    enabled,
   });
 }
 

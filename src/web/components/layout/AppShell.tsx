@@ -23,6 +23,7 @@ export function AppShell() {
   const navigate = useNavigate();
   const toast = useToast();
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
+  const showCalendar = session?.calendarGlobalEnabled !== false && user?.calendarEnabled !== false;
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
   const [singleKeys, setSingleKeys] = useState(singleKeysOn);
@@ -89,7 +90,7 @@ export function AppShell() {
         </NavLink>
         <nav className="flex items-center gap-0.5">
           {nav('/mail', 'Mail', Inbox)}
-          {nav('/calendar', 'Calendar', Calendar)}
+          {showCalendar && nav('/calendar', 'Calendar', Calendar)}
           {isAdmin && nav('/admin', 'Admin', LayoutGrid)}
         </nav>
         <div className="flex-1" />

@@ -10,6 +10,8 @@ import {
   MS_DAY,
   MS_MINUTE,
   startOfDayLocal,
+  type TimeFormat,
+  type WeekStart,
 } from './date-utils';
 import type { DraftPreviewData } from './EventPopover';
 import { calendarChipStyle, calendarSolidChipStyle, normalizeHexColor, type CalendarOccurrence } from './types';
@@ -68,6 +70,8 @@ export function TimeGridView({
   mode,
   anchor,
   events,
+  weekStart = 'monday',
+  timeFormat = '24h',
   draftPreview,
   onSelectEvent,
   onCreateRange,
@@ -77,13 +81,15 @@ export function TimeGridView({
   mode: 'week' | 'day';
   anchor: Date;
   events: CalendarOccurrence[];
+  weekStart?: WeekStart;
+  timeFormat?: TimeFormat;
   draftPreview?: DraftPreviewData | null;
   onSelectEvent: (event: CalendarOccurrence, anchorRect: DOMRect) => void;
   onCreateRange: (day: Date, startAt: number, endAt: number, anchorRect: DOMRect) => void;
   onMoveOrResizeEvent: (event: CalendarOccurrence, newStartAt: number, newEndAt: number) => void;
   onOpenDay?: (day: Date) => void;
 }) {
-  const days = useMemo(() => (mode === 'week' ? getWeekDays(anchor) : [anchor]), [mode, anchor]);
+  const days = useMemo(() => (mode === 'week' ? getWeekDays(anchor, weekStart) : [anchor]), [mode, anchor, weekStart]);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const gridColumnsRef = useRef<HTMLDivElement>(null);
   const gestureRef = useRef<ActiveGesture | null>(null);
@@ -390,7 +396,7 @@ export function TimeGridView({
               <div key={h} className="relative" style={{ height: HOUR_HEIGHT }}>
                 {h > 0 && (
                   <span className="absolute -top-2 right-1.5 text-[10.5px] font-medium text-faint tabular-nums sm:right-2">
-                    {formatHourLabel(h)}
+                    {formatHourLabel(h, timeFormat)}
                   </span>
                 )}
               </div>
@@ -491,7 +497,7 @@ export function TimeGridView({
                     >
                       <span className="truncate text-[11px] font-semibold">New event</span>
                       <span className="truncate text-[10.5px] opacity-85 tabular-nums">
-                        {formatShortTime(createSweep.startAt)} – {formatShortTime(createSweep.endAt)}
+                        {formatShortTime(createSweep.startAt, timeFormat)} – {formatShortTime(createSweep.endAt, timeFormat)}
                       </span>
                     </div>
                   )}
@@ -512,7 +518,7 @@ export function TimeGridView({
                         {draftPreview.title || '(New event)'}
                       </span>
                       <span className="truncate text-[10.5px] leading-tight opacity-85 tabular-nums">
-                        {formatShortTime(draftBlock.startAt)} – {formatShortTime(draftBlock.endAt)}
+                        {formatShortTime(draftBlock.startAt, timeFormat)} – {formatShortTime(draftBlock.endAt, timeFormat)}
                       </span>
                     </div>
                   )}
@@ -532,7 +538,7 @@ export function TimeGridView({
                       >
                         <span className="truncate text-[11.5px] leading-tight font-semibold">{ghost.event.title}</span>
                         <span className="truncate text-[10.5px] leading-tight opacity-90 tabular-nums">
-                          {formatShortTime(ghost.startAt)} – {formatShortTime(ghost.endAt)}
+                          {formatShortTime(ghost.startAt, timeFormat)} – {formatShortTime(ghost.endAt, timeFormat)}
                         </span>
                       </div>
                     );
@@ -569,7 +575,7 @@ export function TimeGridView({
                         <span className="truncate text-[11.5px] leading-tight font-semibold">{ev.title}</span>
                         {!short && (
                           <span className="truncate text-[10.5px] leading-tight opacity-80 tabular-nums">
-                            {formatShortTime(ev.startAt)} – {formatShortTime(ev.endAt)}
+                            {formatShortTime(ev.startAt, timeFormat)} – {formatShortTime(ev.endAt, timeFormat)}
                           </span>
                         )}
                         {!short && ev.location && heightPct > 4 && (

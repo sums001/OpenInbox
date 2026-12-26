@@ -436,4 +436,9 @@ export const calendarSubscriptionPatchSchema = z.object({
   isVisible: z.boolean().optional(),
 });
 
+export const calendarPreferencesSchema = z.object({
+  weekStart: z.enum(['monday', 'sunday']).optional(),
+  timeFormat: z.enum(['24h', '12h']).optional(),
+});
+
 

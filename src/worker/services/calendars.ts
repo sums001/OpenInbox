@@ -125,7 +125,6 @@ export async function listCalendarsForUser(
   db: D1Database,
   userId: number,
 ): Promise<{ calendars: CalendarDto[]; subscriptions: CalendarSubscriptionDto[] }> {
-  await ensureDefaultCalendar(db, userId);
   const rows = await all<CalendarJoinRow>(
     db,
     `SELECT c.*, u.email AS owner_email, u.name AS owner_name,

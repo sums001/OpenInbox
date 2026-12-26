@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { renderSVG } from 'uqr';
-import { Bell, Inbox, KeyRound, Laptop, LayoutGrid, Monitor, Moon, Shield, Smartphone, Sun, Trash } from 'lucide-react';
+import { Bell, Calendar, Inbox, KeyRound, Laptop, LayoutGrid, Monitor, Moon, Shield, Smartphone, Sun, Trash } from 'lucide-react';
 import { del, get, patch, post, errorText } from '../../lib/api';
 import { timeAgo } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
@@ -11,7 +11,7 @@ import { storageGet, storageSet } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { Field, Input, PasswordInput, SegmentedControl, Switch } from '../../components/ui/form';
 import { Alert, Badge, Card, CardHeader, CopyButton, PageHeader } from '../../components/ui/misc';
-import { Dialog, useToast } from '../../components/ui/overlay';
+import { ConfirmDialog, Dialog, useToast } from '../../components/ui/overlay';
 import { PasswordStrength } from '../../components/PasswordStrength';
 import {
   getCurrentPushSubscription,
@@ -478,5 +478,140 @@ function Sessions() {
         ))}
       </div>
     </Card>
+  );
+}
+
+export function CalendarUserSettings() {
+  const user = useUser();
+  const refresh = useRefreshSession();
+  const qc = useQueryClient();
+  const { run, busy } = useAction();
+  const [confirmDisable, setConfirmDisable] = useState(false);
+
+  const enabled = user?.calendarEnabled === true;
+  const weekStart: 'monday' | 'sunday' = user?.calendarWeekStart === 'sunday' ? 'sunday' : 'monday';
+  const timeFormat: '24h' | '12h' = user?.calendarTimeFormat === '12h' ? '12h' : '24h';
+
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Calendar" description="Display preferences and Calendar data for your account." />
+      {!enabled ? (
+        <Card>
+          <CardHeader
+            icon={<Calendar />}
+            title="Calendar is disabled"
+            description="No calendars, events, shares, or .ics subscriptions are stored for your account."
+          />
+          <div className="flex items-center justify-between gap-4 p-5">
+            <p className="text-[13px] text-muted">
+              Re-enable Calendar anytime to create a fresh Personal calendar and show the Calendar tab in navigation.
+            </p>
+            <Button
+              variant="primary"
+              loading={busy === 'enable'}
+              onClick={() =>
+                run(
+                  'enable',
+                  async () => {
+                    await post('/calendar/enable');
+                    await refresh();
+                  },
+                  'Calendar enabled',
+                )
+              }
+            >
+              Enable Calendar
+            </Button>
+          </div>
+        </Card>
+      ) : (
+        <>
+          <Card>
+            <CardHeader title="Display preferences" description="Applied across Month view, Week view, Day view, Agenda, and the mini calendar." />
+            <div className="space-y-5 p-5">
+              <Field label="Start week on">
+                <SegmentedControl
+                  value={weekStart}
+                  onChange={(next) => {
+                    if (next === weekStart || busy) return;
+                    run(
+                      'week-start',
+                      async () => {
+                        await patch('/calendar/preferences', { weekStart: next });
+                        await refresh();
+                      },
+                      'Week start updated',
+                    );
+                  }}
+                  options={[
+                    { value: 'monday', label: 'Monday' },
+                    { value: 'sunday', label: 'Sunday' },
+                  ]}
+                />
+              </Field>
+              <Field label="Time format">
+                <SegmentedControl
+                  value={timeFormat}
+                  onChange={(next) => {
+                    if (next === timeFormat || busy) return;
+                    run(
+                      'time-format',
+                      async () => {
+                        await patch('/calendar/preferences', { timeFormat: next });
+                        await refresh();
+                      },
+                      'Time format updated',
+                    );
+                  }}
+                  options={[
+                    { value: '24h', label: '24-hour (14:00)' },
+                    { value: '12h', label: '12-hour (2:00 PM)' },
+                  ]}
+                />
+              </Field>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Disable Calendar"
+              description="Remove the Calendar tab from your navigation and permanently erase all of your calendar data."
+            />
+            <div className="flex flex-wrap items-center justify-between gap-4 p-5">
+              <p className="max-w-lg text-[13px] text-muted">
+                Disabling Calendar permanently deletes all of your calendars, events, shared calendar access, and external .ics subscriptions from the database.
+              </p>
+              <Button variant="danger" onClick={() => setConfirmDisable(true)}>
+                Disable Calendar
+              </Button>
+            </div>
+          </Card>
+
+          <ConfirmDialog
+            open={confirmDisable}
+            onClose={() => setConfirmDisable(false)}
+            danger
+            icon={<Trash />}
+            title="Disable Calendar and delete all data?"
+            confirmLabel="Disable & delete data"
+            loading={busy === 'disable'}
+            onConfirm={() =>
+              run(
+                'disable',
+                async () => {
+                  await post('/calendar/disable');
+                  qc.removeQueries({ queryKey: ['calendar'] });
+                  await refresh();
+                  setConfirmDisable(false);
+                },
+                'Calendar disabled',
+              )
+            }
+          >
+            Disabling Calendar will permanently delete all of your calendars, events, shared calendar access, and .ics subscriptions from the database. This cannot be undone.
+          </ConfirmDialog>
+        </>
+      )}
+    </div>
   );
 }

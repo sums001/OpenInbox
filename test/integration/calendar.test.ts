@@ -23,7 +23,7 @@ async function createUserClient(admin: Client, name: string, localPart: string, 
   return c;
 }
 
-async function buildWorld(): Promise<World> {
+async function buildWorld(autoEnable = true): Promise<World> {
   useFakeApis();
   const admin = new Client();
   const { domainId } = await setupInstance(admin);
@@ -32,6 +32,11 @@ async function buildWorld(): Promise<World> {
   const domain2Id = added.id as number;
   const bob = await createUserClient(admin, 'Bob Cross', 'bob', domain2Id, 'workspace.dev');
   const eve = await createUserClient(admin, 'Eve Other', 'eve', domainId, 'example.com');
+  if (autoEnable) {
+    await admin.post('/api/calendar/enable');
+    await bob.post('/api/calendar/enable');
+    await eve.post('/api/calendar/enable');
+  }
   const anon = new Client();
   await anon.init();
   return { admin, bob, eve, anon, domain2Id, bobEmail: 'bob@workspace.dev', eveEmail: 'eve@example.com' };
@@ -43,10 +48,7 @@ describe('Calendar API & cross-domain sharing', () => {
     w = await buildWorld();
   });
 
-  it('auto-provisions default Personal calendar, enforces CRUD rules, and protects last calendar', async () => {
-    // Delete admin's auto-created calendar to verify lazy provisioning on first load for existing users.
-    await env.DB.prepare('DELETE FROM calendars').run();
-
+  it('provisions default Personal calendar on opt-in, enforces CRUD rules, and protects last calendar', async () => {
     const firstLoad = await w.admin.get('/api/calendar/calendars');
     expect(firstLoad.calendars).toHaveLength(1);
     expect(firstLoad.calendars[0]).toMatchObject({ name: 'Personal', isDefault: true, isOwner: true, isVisible: true });
@@ -269,7 +271,7 @@ describe('Calendar API & cross-domain sharing', () => {
 
     let upstreamMode: 'ok' | 'updated' | 'error' = 'ok';
     const origFetch = globalThis.fetch;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url === 'https://ics.example.org/holidays.ics') {
         if (upstreamMode === 'error') return new Response('Unavailable', { status: 503 });
@@ -324,6 +326,7 @@ describe('Calendar API & cross-domain sharing', () => {
       color: '#dc2626',
     });
     expect(badRedirect.lastError).toMatch(/Private or local IP/i);
+    fetchSpy.mockRestore();
   });
 
   it('supports EXDATE single-occurrence delete, single-occurrence override, and series cascade delete', async () => {
@@ -374,5 +377,93 @@ describe('Calendar API & cross-domain sharing', () => {
     await w.admin.del(`/api/calendar/events/${series.id}?scope=all`);
     const afterSeriesDel = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 4, 1)}&end=${Date.UTC(2026, 4, 31)}`);
     expect(afterSeriesDel.events).toHaveLength(0);
+  });
+
+  it('keeps zero DB rows before opt-in, persists preferences, purges per-user data, and enforces admin global kill switch', async () => {
+    // Create a fresh user who has NOT opted into Calendar.
+    const fresh = await createUserClient(w.admin, 'New OptIn', 'newbie', w.domain2Id, 'workspace.dev');
+    const sessBefore = await fresh.get('/api/auth/session');
+    expect(sessBefore.calendarGlobalEnabled).toBe(true);
+    expect(sessBefore.user.calendarEnabled).toBeNull();
+    expect(sessBefore.user.calendarWeekStart).toBe('monday');
+    expect(sessBefore.user.calendarTimeFormat).toBe('24h');
+
+    // Passive GET /calendars must be rejected and create zero rows in D1.
+    expect(await fresh.status('GET', '/api/calendar/calendars')).toBe(403);
+    const calCountBefore = await env.DB.prepare('SELECT COUNT(*) AS n FROM calendars WHERE owner_user_id = ?').bind(sessBefore.user.id).first<{ n: number }>();
+    expect(calCountBefore?.n).toBe(0);
+
+    // Enable Calendar -> provisions Personal calendar.
+    await fresh.post('/api/calendar/enable');
+    const sessEnabled = await fresh.get('/api/auth/session');
+    expect(sessEnabled.user.calendarEnabled).toBe(true);
+    const freshCals = await fresh.get('/api/calendar/calendars');
+    expect(freshCals.calendars).toHaveLength(1);
+    expect(freshCals.calendars[0].name).toBe('Personal');
+    const freshCalId = freshCals.calendars[0].id as number;
+
+    // Preferences persist across session reload.
+    await fresh.patch('/api/calendar/preferences', { weekStart: 'sunday', timeFormat: '12h' });
+    const sessPrefs = await fresh.get('/api/auth/session');
+    expect(sessPrefs.user.calendarWeekStart).toBe('sunday');
+    expect(sessPrefs.user.calendarTimeFormat).toBe('12h');
+
+    // Populate an event, an outgoing share, an incoming share, and a subscription for fresh user.
+    await fresh.post('/api/calendar/events', {
+      calendarId: freshCalId,
+      title: 'Private Event',
+      startAt: Date.UTC(2026, 4, 5, 9, 0, 0),
+      endAt: Date.UTC(2026, 4, 5, 10, 0, 0),
+      allDay: false,
+      timezone: 'UTC',
+    });
+    await fresh.post(`/api/calendar/calendars/${freshCalId}/shares`, { email: w.bobEmail, permission: 'read' });
+    const bobCals = await w.bob.get('/api/calendar/calendars');
+    const bobCalId = bobCals.calendars.find((c: { isOwner: boolean }) => c.isOwner).id as number;
+    await w.bob.post(`/api/calendar/calendars/${bobCalId}/shares`, { email: 'newbie@workspace.dev', permission: 'read' });
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO calendar_subscriptions (id, user_id, name, url, color, is_visible, last_synced_at, last_error, cached_ics, created_at, updated_at)
+       VALUES (?, ?, 'Fresh Sub', 'https://ics.example.org/team.ics', '#0d9488', 1, ?, NULL, '[]', ?, ?)`,
+    )
+      .bind(990001, sessBefore.user.id, now, now, now)
+      .run();
+
+    // Per-user disable purges ALL of fresh user's calendar data without touching Bob's calendar.
+    await fresh.post('/api/calendar/disable');
+    const sessDisabled = await fresh.get('/api/auth/session');
+    expect(sessDisabled.user.calendarEnabled).toBe(false);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM calendars WHERE owner_user_id = ?').bind(sessBefore.user.id).first<{ n: number }>())?.n).toBe(0);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM calendar_shares WHERE shared_with_user_id = ?').bind(sessBefore.user.id).first<{ n: number }>())?.n).toBe(0);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM calendar_subscriptions WHERE user_id = ?').bind(sessBefore.user.id).first<{ n: number }>())?.n).toBe(0);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM calendars WHERE id = ?').bind(bobCalId).first<{ n: number }>())?.n).toBe(1);
+
+    // Re-enabling works cleanly and creates a fresh Personal calendar.
+    await fresh.post('/api/calendar/enable');
+    const reenabled = await fresh.get('/api/calendar/calendars');
+    expect(reenabled.calendars).toHaveLength(1);
+    expect(reenabled.calendars[0].name).toBe('Personal');
+
+    // Public ICS token works before global disable.
+    const adminCals = await w.admin.get('/api/calendar/calendars');
+    const adminCalId = adminCals.calendars[0].id as number;
+    const enabledIcs = await w.admin.post(`/api/calendar/calendars/${adminCalId}/ics`, { enabled: true });
+    expect(await w.anon.status('GET', `/api/calendar/ics/${enabledIcs.icsShareToken}`)).toBe(200);
+
+    // Admin global disable wipes every calendar table, resets calendar_enabled to NULL, and blocks all routes.
+    await w.admin.post('/api/admin/calendar/disable');
+    const globalOffSess = await w.admin.get('/api/auth/session');
+    expect(globalOffSess.calendarGlobalEnabled).toBe(false);
+    expect(globalOffSess.user.calendarEnabled).toBeNull();
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM calendars').first<{ n: number }>())?.n).toBe(0);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM calendar_events').first<{ n: number }>())?.n).toBe(0);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM calendar_shares').first<{ n: number }>())?.n).toBe(0);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM calendar_subscriptions').first<{ n: number }>())?.n).toBe(0);
+    expect(await w.admin.status('GET', '/api/calendar/calendars')).toBe(403);
+    expect(await w.anon.status('GET', `/api/calendar/ics/${enabledIcs.icsShareToken}`)).toBe(404);
+
+    // Admin can re-enable globally.
+    await w.admin.post('/api/admin/calendar/enable');
+    expect((await w.admin.get('/api/auth/session')).calendarGlobalEnabled).toBe(true);
   });
 });

@@ -7,7 +7,6 @@ import { badRequest, conflict, forbidden, HttpError, notFound } from '../lib/err
 import { hashPassword, passwordProblem } from '../lib/password';
 import { encrypt, randomToken } from '../lib/crypto';
 import { createDomain } from './domains';
-import { defaultCalendarStatement } from './calendar-provision';
 import { assertAddressFree, mailboxStatements, memberStatement, validateNewAddress } from './mailboxes';
 import { auditStmt } from './audit';
 import type { Role } from '../../shared/constants';
@@ -75,7 +74,6 @@ export async function claimInstance(env: Env, cf: Cloudflare, input: ClaimInput,
       ).bind(userId, address, input.displayName.trim(), await hashPassword(input.password), now, now),
       ...statements,
       memberStatement(env.DB, mailboxId, userId, true),
-      defaultCalendarStatement(env.DB, userId, now),
       env.DB.prepare('UPDATE domains SET catch_all_mailbox_id = NULL WHERE id = ?').bind(domain.id),
       env.DB.prepare(
         "INSERT INTO settings (key, value, updated_at) VALUES ('app.url', ?, ?), ('crypto.key_check', ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -164,7 +162,6 @@ export async function createUser(env: Env, actor: SessionUser, input: CreateUser
       env.DB.prepare(
         'INSERT INTO users (id, email, name, password_hash, role, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
       ).bind(userId, email, input.name.trim(), await hashPassword(password), input.role, now),
-      defaultCalendarStatement(env.DB, userId, now),
       ...statements,
       auditStmt(env.DB, { userId: actor.id, action: 'user.created', target: email, details: { role: input.role }, ip }),
     ]);
