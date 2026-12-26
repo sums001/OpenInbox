@@ -3,6 +3,7 @@ import { escapeIcsText, foldIcsLine, parseIcsCalendar, serializeIcsCalendar } fr
 import { htmlToPlainText, renderEventDescriptionHtml, sanitizeDescriptionHtml } from '../../src/shared/html-sanitize';
 import { expandEventOccurrences, formatRruleSummary, isValidRrule } from '../../src/shared/rrule';
 import { validateSubscriptionUrl } from '../../src/worker/services/ssrf';
+import { escapeXml, multistatusXml, parseCaldavReportXml } from '../../src/shared/caldav-xml';
 
 describe('ICS serializer & parser', () => {
   it('serializes valid VCALENDAR/VEVENT with CRLF, escaping, and round-trips cleanly', () => {
@@ -441,5 +442,50 @@ describe('Custom RRULE summaries and ICS EXDATE/RECURRENCE-ID', () => {
       Date.UTC(2028, 0, 1),
     );
     expect(huge).toHaveLength(400);
+  });
+});
+
+describe('CalDAV XML helpers', () => {
+  it('escapes XML special characters safely in multistatus output', () => {
+    expect(escapeXml(`a & b < c > d "e" 'f'`)).toBe('a &amp; b &lt; c &gt; d &quot;e&quot; &apos;f&apos;');
+    const xml = multistatusXml([`<d:response><d:displayname>${escapeXml('Team & <Ops>')}</d:displayname></d:response>`]);
+    expect(xml).toContain('xmlns:d="DAV:"');
+    expect(xml).toContain('xmlns:c="urn:ietf:params:xml:ns:caldav"');
+    expect(xml).toContain('Team &amp; &lt;Ops&gt;');
+  });
+
+  it('parses calendar-multiget and calendar-query REPORT XML', () => {
+    const multiget = `<?xml version="1.0" encoding="utf-8"?>
+      <C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+        <D:prop><D:getetag/><C:calendar-data/></D:prop>
+        <D:href>/caldav/calendars/a%40example.com/1/ev-1.ics</D:href>
+        <D:href>/caldav/calendars/a%40example.com/1/ev-2.ics</D:href>
+      </C:calendar-multiget>`;
+    const mg = parseCaldavReportXml(multiget);
+    expect(mg.kind).toBe('multiget');
+    expect(mg.wantsCalendarData).toBe(true);
+    expect(mg.hrefs).toEqual([
+      '/caldav/calendars/a%40example.com/1/ev-1.ics',
+      '/caldav/calendars/a%40example.com/1/ev-2.ics',
+    ]);
+
+    const query = `<?xml version="1.0" encoding="utf-8"?>
+      <c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+        <d:prop><d:getetag/><c:calendar-data/></d:prop>
+        <c:filter>
+          <c:comp-filter name="VCALENDAR">
+            <c:comp-filter name="VEVENT">
+              <c:time-range start="20260601T000000Z" end="20260630T235959Z"/>
+            </c:comp-filter>
+          </c:comp-filter>
+        </c:filter>
+      </c:calendar-query>`;
+    const q = parseCaldavReportXml(query);
+    expect(q.kind).toBe('query');
+    expect(q.wantsCalendarData).toBe(true);
+    expect(q.timeRange).toEqual({
+      startMs: Date.UTC(2026, 5, 1, 0, 0, 0),
+      endMs: Date.UTC(2026, 5, 30, 23, 59, 59),
+    });
   });
 });
