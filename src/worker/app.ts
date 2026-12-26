@@ -17,6 +17,7 @@ import { auth } from './routes/auth';
 import { account } from './routes/account';
 import { mail } from './routes/mail';
 import { compose } from './routes/compose';
+import { calendar } from './routes/calendar';
 import { admin } from './routes/admin';
 import { webhooks } from './routes/webhooks';
 import { devices } from './routes/devices';
@@ -145,5 +146,6 @@ app.use('/admin/*', requireUser, requireAdmin);
 app.route('/admin', admin);
 
 app.use('*', requireUser);
+app.route('/calendar', calendar);
 app.route('/', mail);
 app.route('/', compose);

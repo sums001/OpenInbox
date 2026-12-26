@@ -1,0 +1,156 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { del, errorText, get, patch, post } from '../../lib/api';
+import { useToast } from '../../components/ui/overlay';
+import type { CalendarOccurrence, CalendarRecord, CalendarSubscriptionRecord } from './types';
+
+export const CALENDAR_KEYS = {
+  all: ['calendar'] as const,
+  calendars: ['calendar', 'calendars'] as const,
+  events: (startMs: number, endMs: number) => ['calendar', 'events', startMs, endMs] as const,
+};
+
+interface CalendarsResponse {
+  calendars: CalendarRecord[];
+  subscriptions: CalendarSubscriptionRecord[];
+}
+
+export function useCalendars() {
+  return useQuery({
+    queryKey: CALENDAR_KEYS.calendars,
+    queryFn: ({ signal }) => get<CalendarsResponse>('/calendar/calendars', signal),
+    staleTime: 30_000,
+  });
+}
+
+export function useCalendarEvents(startMs: number, endMs: number) {
+  return useQuery({
+    queryKey: CALENDAR_KEYS.events(startMs, endMs),
+    queryFn: ({ signal }) =>
+      get<{ events: CalendarOccurrence[] }>(`/calendar/events?start=${encodeURIComponent(String(startMs))}&end=${encodeURIComponent(String(endMs))}`, signal),
+    placeholderData: keepPreviousData,
+    staleTime: 15_000,
+  });
+}
+
+export function useToggleCalendarVisibility() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ id, isVisible }: { id: number; isVisible: boolean }) => patch<CalendarRecord>(`/calendar/calendars/${id}`, { isVisible }),
+    onMutate: async ({ id, isVisible }) => {
+      await qc.cancelQueries({ queryKey: CALENDAR_KEYS.calendars });
+      const prev = qc.getQueryData<CalendarsResponse>(CALENDAR_KEYS.calendars);
+      if (prev) {
+        qc.setQueryData<CalendarsResponse>(CALENDAR_KEYS.calendars, {
+          ...prev,
+          calendars: prev.calendars.map((c) => (c.id === id ? { ...c, isVisible } : c)),
+        });
+      }
+      return { prev };
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(CALENDAR_KEYS.calendars, ctx.prev);
+      toast.error(errorText(err));
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+    },
+  });
+}
+
+export function useCreateCalendar() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (data: { name: string; description: string; color: string; isDefault: boolean }) =>
+      post<CalendarRecord>('/calendar/calendars', data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      toast.success('Calendar created');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useUpdateCalendar() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ id, data }: { id: number; data: Partial<{ name: string; description: string; color: string; isDefault: boolean; isVisible: boolean }> }) =>
+      patch<CalendarRecord>(`/calendar/calendars/${id}`, data),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      if (vars.data.isDefault) toast.success('Default calendar updated');
+      else toast.success('Calendar updated');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useDeleteCalendar() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (id: number) => del(`/calendar/calendars/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      toast.success('Calendar deleted');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export interface SaveEventPayload {
+  calendarId: number;
+  title: string;
+  description: string;
+  location: string;
+  startAt: number;
+  endAt: number;
+  allDay: boolean;
+  timezone: string;
+  rrule: string | null;
+}
+
+export function useCreateEvent() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (payload: SaveEventPayload) => post('/calendar/events', payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      toast.success('Event created');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useUpdateEvent() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ id, payload }: { id: number; payload: Partial<SaveEventPayload> }) => patch(`/calendar/events/${id}`, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      toast.success('Event updated');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useDeleteEvent() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (id: number) => del(`/calendar/events/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      toast.success('Event deleted');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}

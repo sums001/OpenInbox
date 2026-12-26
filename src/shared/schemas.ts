@@ -355,3 +355,54 @@ export const pushUnsubscribeSchema = z.object({
   endpoint: z.string().trim().max(1000),
 });
 
+// Calendar --------------------------------------------------------------------------------------
+
+export const hexColorSchema = z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Use a 6-digit hex color like #4f46e5.').transform((v) => v.toLowerCase());
+
+export const calendarCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a calendar name.').max(80),
+  description: z.string().trim().max(500).default(''),
+  color: hexColorSchema.default('#4f46e5'),
+  isDefault: z.boolean().default(false),
+});
+
+export const calendarPatchSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a calendar name.').max(80).optional(),
+  description: z.string().trim().max(500).optional(),
+  color: hexColorSchema.optional(),
+  isDefault: z.boolean().optional(),
+  isVisible: z.boolean().optional(),
+});
+
+export const calendarEventCreateSchema = z
+  .object({
+    calendarId: id,
+    title: z.string().trim().min(1, 'Enter an event title.').max(200),
+    description: z.string().max(10_000).default(''),
+    location: z.string().trim().max(300).default(''),
+    startAt: z.number().int(),
+    endAt: z.number().int(),
+    allDay: z.boolean().default(false),
+    timezone: z.string().trim().min(1).max(100).default('UTC'),
+    rrule: z.string().trim().max(500).nullable().default(null),
+  })
+  .refine((e) => e.endAt >= e.startAt, { message: 'End time must be on or after the start time.', path: ['endAt'] });
+
+export const calendarEventPatchSchema = z
+  .object({
+    calendarId: id.optional(),
+    title: z.string().trim().min(1, 'Enter an event title.').max(200).optional(),
+    description: z.string().max(10_000).optional(),
+    location: z.string().trim().max(300).optional(),
+    startAt: z.number().int().optional(),
+    endAt: z.number().int().optional(),
+    allDay: z.boolean().optional(),
+    timezone: z.string().trim().min(1).max(100).optional(),
+    rrule: z.string().trim().max(500).nullable().optional(),
+  })
+  .refine((e) => (e.startAt !== undefined && e.endAt !== undefined ? e.endAt >= e.startAt : true), {
+    message: 'End time must be on or after the start time.',
+    path: ['endAt'],
+  });
+
+

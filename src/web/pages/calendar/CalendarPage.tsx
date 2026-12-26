@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { CalendarPlus, ChevronLeft, ChevronRight, Menu as MenuIcon } from 'lucide-react';
 import { cn, storageGet, storageSet } from '../../lib/utils';
+import { errorText } from '../../lib/api';
 import { Button, IconButton } from '../../components/ui/button';
 import { SegmentedControl, Select } from '../../components/ui/form';
+import { Alert, PageSpinner, Spinner } from '../../components/ui/misc';
 import { ConfirmDialog, useToast } from '../../components/ui/overlay';
 import { AgendaView } from './AgendaView';
 import {
@@ -19,11 +21,24 @@ import {
   addPeriod,
   formatToolbarTitle,
   localTimezone,
+  MS_DAY,
   pad2,
+  parseDateInputUtc,
+  parseLocalDateTime,
   toLocalDateInput,
   viewDateRange,
 } from './date-utils';
-import { useMockCalendarStore } from './mock-data';
+import {
+  useCalendarEvents,
+  useCalendars,
+  useCreateCalendar,
+  useCreateEvent,
+  useDeleteCalendar,
+  useDeleteEvent,
+  useToggleCalendarVisibility,
+  useUpdateCalendar,
+  useUpdateEvent,
+} from './data';
 import { MonthView } from './MonthView';
 import { TimeGridView } from './TimeGridView';
 import type { CalendarOccurrence, CalendarRecord, CalendarSubscriptionRecord, CalendarView, EventFormValues } from './types';
@@ -68,11 +83,24 @@ export default function CalendarPage() {
   }, []);
 
   const range = useMemo(() => viewDateRange(view, anchor), [view, anchor]);
-  const store = useMockCalendarStore(range.startMs, range.endMs);
+  const calendarsQuery = useCalendars();
+  const eventsQuery = useCalendarEvents(range.startMs, range.endMs);
+
+  const toggleCalendar = useToggleCalendarVisibility();
+  const createCalendar = useCreateCalendar();
+  const updateCalendar = useUpdateCalendar();
+  const deleteCalendar = useDeleteCalendar();
+  const createEvent = useCreateEvent();
+  const updateEvent = useUpdateEvent();
+  const deleteEvent = useDeleteEvent();
+
+  const calendars = useMemo(() => calendarsQuery.data?.calendars ?? [], [calendarsQuery.data]);
+  const subscriptions = useMemo(() => calendarsQuery.data?.subscriptions ?? [], [calendarsQuery.data]);
+  const events = useMemo(() => eventsQuery.data?.events ?? [], [eventsQuery.data]);
 
   const writableCalendars = useMemo(
-    () => store.calendars.filter((c) => c.isOwner || c.permission === 'write'),
-    [store.calendars],
+    () => calendars.filter((c) => c.isOwner || c.permission === 'write'),
+    [calendars],
   );
   const defaultCalendarId = useMemo(
     () => writableCalendars.find((c) => c.isDefault)?.id ?? writableCalendars[0]?.id ?? 0,
@@ -108,9 +136,10 @@ export default function CalendarPage() {
 
   const openNewEvent = useCallback(
     (day?: Date, startHour?: number, startMin = 0) => {
+      if (!defaultCalendarId) return;
       setEventModal({ open: true, mode: 'create', eventId: null, initial: makeDefaultEventForm(day, startHour, startMin) });
     },
-    [makeDefaultEventForm],
+    [defaultCalendarId, makeDefaultEventForm],
   );
 
   const openEditEvent = useCallback((ev: CalendarOccurrence) => {
@@ -177,7 +206,22 @@ export default function CalendarPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [view, setView, openNewEvent, drawer, eventModal, selectedEvent, overflowDay, calModal.open, deletingCal, subModal.open, deletingSub]);
 
+  if (calendarsQuery.isLoading) return <PageSpinner />;
+
+  if (calendarsQuery.error) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+        <Alert tone="danger" title="Could not load calendars">
+          {errorText(calendarsQuery.error)}
+        </Alert>
+        <Button onClick={() => calendarsQuery.refetch()}>Try again</Button>
+      </div>
+    );
+  }
+
   const title = formatToolbarTitle(view, anchor);
+  const savingEvent = createEvent.isPending || updateEvent.isPending;
+  const savingCal = createCalendar.isPending || updateCalendar.isPending;
 
   return (
     <div className="flex h-full min-h-0">
@@ -197,25 +241,19 @@ export default function CalendarPage() {
         <CalendarSidebar
           activeDate={anchor}
           onSelectDate={(d) => setAnchor(d)}
-          calendars={store.calendars}
-          subscriptions={store.subscriptions}
-          events={store.events}
-          refreshingSubId={store.refreshingSubId}
+          calendars={calendars}
+          subscriptions={subscriptions}
+          events={events}
           onNewEvent={() => openNewEvent()}
-          onToggleCalendar={(cal) => store.toggleCalendar(cal.id)}
+          onToggleCalendar={(cal) => toggleCalendar.mutate({ id: cal.id, isVisible: !cal.isVisible })}
           onNewCalendar={() => setCalModal({ open: true, calendar: null })}
           onEditCalendar={(cal) => setCalModal({ open: true, calendar: cal })}
-          onSetDefaultCalendar={(cal) => {
-            store.updateCalendar(cal.id, { isDefault: true });
-            toast.success(`${cal.name} set as default`);
-          }}
+          onSetDefaultCalendar={(cal) => updateCalendar.mutate({ id: cal.id, data: { isDefault: true } })}
           onDeleteCalendar={(cal) => setDeletingCal(cal)}
-          onToggleSubscription={(sub) => store.toggleSubscription(sub.id)}
+          onToggleSubscription={() => toast.info('External .ics subscriptions arrive in the next update.')}
           onNewSubscription={() => setSubModal({ open: true, subscription: null })}
           onEditSubscription={(sub) => setSubModal({ open: true, subscription: sub })}
-          onRefreshSubscription={(sub) => {
-            store.refreshSubscription(sub.id).then(() => toast.success(`Refreshed ${sub.name}`));
-          }}
+          onRefreshSubscription={() => toast.info('External .ics feed refresh arrives in the next update.')}
           onDeleteSubscription={(sub) => setDeletingSub(sub)}
           onClose={drawer ? () => setDrawer(false) : undefined}
         />
@@ -247,9 +285,12 @@ export default function CalendarPage() {
             </div>
           </div>
 
-          <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-[-0.015em] text-fg sm:text-[17px]">
-            {title}
-          </h1>
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <h1 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-fg sm:text-[17px]">
+              {title}
+            </h1>
+            {eventsQuery.isFetching && <Spinner className="h-3.5 w-3.5 shrink-0" />}
+          </div>
 
           <div className="flex items-center gap-2">
             <div className="hidden sm:block">
@@ -274,6 +315,7 @@ export default function CalendarPage() {
               size="sm"
               icon={<CalendarPlus className="h-4 w-4" />}
               onClick={() => openNewEvent()}
+              disabled={!defaultCalendarId}
               className="shrink-0"
             >
               <span className="hidden sm:inline">New Event</span>
@@ -283,11 +325,16 @@ export default function CalendarPage() {
         </div>
 
         {/* Active View */}
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          {eventsQuery.error && (
+            <div className="border-b border-danger/25 bg-danger-soft px-4 py-2 text-xs text-danger">
+              Could not load events: {errorText(eventsQuery.error)}
+            </div>
+          )}
           {view === 'month' && (
             <MonthView
               anchor={anchor}
-              events={store.events}
+              events={events}
               onSelectEvent={setSelectedEvent}
               onCreateOnDay={(d) => openNewEvent(d)}
               onOpenOverflow={(day, dayEvents) => setOverflowDay({ day, events: dayEvents })}
@@ -297,7 +344,7 @@ export default function CalendarPage() {
             <TimeGridView
               mode="week"
               anchor={anchor}
-              events={store.events}
+              events={events}
               onSelectEvent={setSelectedEvent}
               onCreateAtSlot={(d, h, m) => openNewEvent(d, h, m)}
               onOpenDay={(d) => {
@@ -310,7 +357,7 @@ export default function CalendarPage() {
             <TimeGridView
               mode="day"
               anchor={anchor}
-              events={store.events}
+              events={events}
               onSelectEvent={setSelectedEvent}
               onCreateAtSlot={(d, h, m) => openNewEvent(d, h, m)}
             />
@@ -318,7 +365,7 @@ export default function CalendarPage() {
           {view === 'agenda' && (
             <AgendaView
               anchor={anchor}
-              events={store.events}
+              events={events}
               onSelectEvent={setSelectedEvent}
               onNewEvent={() => openNewEvent()}
             />
@@ -331,10 +378,11 @@ export default function CalendarPage() {
         event={selectedEvent}
         onClose={() => setSelectedEvent(null)}
         onEdit={openEditEvent}
+        deleting={deleteEvent.isPending}
         onDelete={(ev) => {
-          store.deleteEvent(ev.eventId);
-          setSelectedEvent(null);
-          toast.success('Event deleted');
+          deleteEvent.mutate(ev.eventId, {
+            onSuccess: () => setSelectedEvent(null),
+          });
         }}
       />
 
@@ -352,11 +400,27 @@ export default function CalendarPage() {
           mode={eventModal.mode}
           initial={eventModal.initial}
           calendars={writableCalendars}
+          saving={savingEvent}
           onClose={() => setEventModal(null)}
           onSubmit={(values, rrule) => {
-            store.saveEvent(eventModal.eventId, values, rrule);
-            setEventModal(null);
-            toast.success(eventModal.mode === 'create' ? 'Event created' : 'Event updated');
+            const startAt = values.allDay ? parseDateInputUtc(values.startDate) : parseLocalDateTime(values.startDate, values.startTime).getTime();
+            const endAt = values.allDay ? parseDateInputUtc(values.endDate) + MS_DAY : parseLocalDateTime(values.endDate, values.endTime).getTime();
+            const payload = {
+              calendarId: values.calendarId,
+              title: values.title,
+              description: values.description,
+              location: values.location,
+              startAt,
+              endAt,
+              allDay: values.allDay,
+              timezone: values.allDay ? 'UTC' : values.timezone,
+              rrule,
+            };
+            if (eventModal.mode === 'edit' && eventModal.eventId != null) {
+              updateEvent.mutate({ id: eventModal.eventId, payload }, { onSuccess: () => setEventModal(null) });
+            } else {
+              createEvent.mutate(payload, { onSuccess: () => setEventModal(null) });
+            }
           }}
         />
       )}
@@ -364,27 +428,35 @@ export default function CalendarPage() {
       <CalendarFormModal
         open={calModal.open}
         calendar={calModal.calendar}
+        saving={savingCal}
         onClose={() => setCalModal({ open: false, calendar: null })}
         onSubmit={(data) => {
           if (calModal.calendar) {
-            store.updateCalendar(calModal.calendar.id, data);
-            toast.success('Calendar updated');
+            updateCalendar.mutate(
+              {
+                id: calModal.calendar.id,
+                data: {
+                  name: data.name,
+                  description: data.description,
+                  color: data.color,
+                  ...(data.isDefault && !calModal.calendar.isDefault ? { isDefault: true } : {}),
+                },
+              },
+              { onSuccess: () => setCalModal({ open: false, calendar: null }) },
+            );
           } else {
-            store.createCalendar(data);
-            toast.success('Calendar created');
+            createCalendar.mutate(data, { onSuccess: () => setCalModal({ open: false, calendar: null }) });
           }
-          setCalModal({ open: false, calendar: null });
         }}
       />
 
       <ConfirmDialog
         open={!!deletingCal}
         onClose={() => setDeletingCal(null)}
+        loading={deleteCalendar.isPending}
         onConfirm={() => {
           if (!deletingCal) return;
-          store.deleteCalendar(deletingCal.id);
-          toast.success(`Deleted ${deletingCal.name}`);
-          setDeletingCal(null);
+          deleteCalendar.mutate(deletingCal.id, { onSuccess: () => setDeletingCal(null) });
         }}
         title={`Delete “${deletingCal?.name}”?`}
         confirmLabel="Delete"
@@ -397,14 +469,8 @@ export default function CalendarPage() {
         open={subModal.open}
         subscription={subModal.subscription}
         onClose={() => setSubModal({ open: false, subscription: null })}
-        onSubmit={(data) => {
-          if (subModal.subscription) {
-            store.updateSubscription(subModal.subscription.id, { name: data.name, color: data.color });
-            toast.success('Subscription updated');
-          } else {
-            store.createSubscription(data);
-            toast.success('Subscribed to feed');
-          }
+        onSubmit={() => {
+          toast.info('External .ics subscriptions arrive in the next update.');
           setSubModal({ open: false, subscription: null });
         }}
       />
@@ -412,12 +478,7 @@ export default function CalendarPage() {
       <ConfirmDialog
         open={!!deletingSub}
         onClose={() => setDeletingSub(null)}
-        onConfirm={() => {
-          if (!deletingSub) return;
-          store.deleteSubscription(deletingSub.id);
-          toast.success(`Unsubscribed from ${deletingSub.name}`);
-          setDeletingSub(null);
-        }}
+        onConfirm={() => setDeletingSub(null)}
         title={`Unsubscribe from “${deletingSub?.name}”?`}
         confirmLabel="Unsubscribe"
         danger
