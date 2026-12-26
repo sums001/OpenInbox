@@ -1,5 +1,5 @@
 import { Link, NavLink, Navigate, Outlet, Route, Routes } from 'react-router';
-import { Activity, Globe, Inbox, LayoutGrid, Plug, Settings, UsersRound, Waypoints } from 'lucide-react';
+import { Activity, Globe, Inbox, LayoutGrid, Mails, Plug, Settings, UsersRound, Waypoints } from 'lucide-react';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { problemList, problemsAt, problemTotal, useOverview } from './data';
@@ -7,6 +7,7 @@ import { OverviewPage } from './OverviewPage';
 import { UserDetailPage, UsersPage } from './UsersPage';
 import { InboxDetailPage, InboxesPage } from './InboxesPage';
 import { DomainsPage } from './DomainsPage';
+import { ListDetailPage, ListsPage } from './ListsPage';
 import { IntegrationsPage } from './IntegrationsPage';
 import { MailFlowPage } from './MailFlowPage';
 import { ActivityPage } from './ActivityPage';
@@ -15,6 +16,7 @@ import { AdminSettingsPage } from './AdminSettingsPage';
 const items = [
   { to: '/admin', label: 'Overview', Icon: LayoutGrid, end: true },
   { to: '/admin/inboxes', label: 'Inboxes', Icon: Inbox },
+  { to: '/admin/lists', label: 'Lists', Icon: Mails },
   { to: '/admin/users', label: 'Users', Icon: UsersRound },
   { to: '/admin/domains', label: 'Domains', Icon: Globe },
   { to: '/admin/integrations', label: 'Integrations', Icon: Plug },
@@ -87,6 +89,8 @@ export default function AdminRoutes() {
         <Route index element={<OverviewPage />} />
         <Route path="inboxes" element={<InboxesPage />} />
         <Route path="inboxes/:id" element={<InboxDetailPage />} />
+        <Route path="lists" element={<ListsPage />} />
+        <Route path="lists/:id" element={<ListDetailPage />} />
         <Route path="users" element={<UsersPage />} />
         <Route path="users/:id" element={<UserDetailPage />} />
         <Route path="domains" element={<DomainsPage />} />

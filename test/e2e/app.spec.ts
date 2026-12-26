@@ -282,3 +282,31 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await expect(page.getByText(/Archived · \d+ conversations/)).toBeVisible();
   await expect(page.getByText('Inbox zero')).toBeVisible();
 });
+
+// Mailing lists: an admin creates all@ with an inbox and an outside member, and a post to it lands
+// in the member inbox.
+test('create a mailing list and deliver a post to its members', async ({ page }) => {
+  await page.goto('/login');
+  await page.locator('#email').fill('admin@example.com');
+  await page.locator('#password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.goto('/admin/lists');
+  await page.getByRole('button', { name: 'New list' }).click();
+  await page.locator('#list-name').fill('Everyone');
+  await page.getByRole('checkbox', { name: 'admin@example.com' }).click();
+  await page.getByLabel('Outside address').fill('pat@outside.test');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.getByRole('button', { name: 'Create list' }).click();
+  await expect(page.getByRole('heading', { name: 'all@example.com' })).toBeVisible();
+  await expect(page.getByText('Waiting for them to confirm')).toBeVisible();
+
+  // Members only by default: Maya isn't a member, so her post is refused.
+  expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'all@example.com', subject: 'All hands on Friday', body: 'See you there.', id: 'list-1@acme.test' }), 'maya@acme.test', 'all@example.com')).toBe(400);
+  // Open the list to anyone, and post again.
+  await page.getByText('Anyone', { exact: true }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Saved')).toBeVisible();
+  expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'all@example.com', subject: 'All hands on Friday', body: 'See you there.', id: 'list-2@acme.test' }), 'maya@acme.test', 'all@example.com')).toBe(200);
+  await page.goto('/mail');
+  await expect(page.getByText('All hands on Friday')).toBeVisible();
+});

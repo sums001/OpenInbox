@@ -5,7 +5,7 @@ import type { AppSettings } from '../db/settings';
 import { all, first, placeholders } from '../db/db';
 import { parseJson } from '../lib/json';
 import { badRequest, notFound } from '../lib/errors';
-import { storeFor } from '../storage';
+import { SHARED_RAW_PREFIX, storeFor } from '../storage';
 import type { Address } from '../mail/address';
 import { THREAD_FOLDERS, type Folder } from '../../shared/constants';
 import { ftsExpression, hasTextQuery, parseSearch } from '../../shared/search';
@@ -571,6 +571,17 @@ export async function applyThreadAction(
 }
 
 export async function deleteBlobs(env: Env, settings: AppSettings, raws: { raw_key: string; raw_store: 'd1' | 'r2' }[], uploadKeys: string[] = []): Promise<void> {
+  const shared = raws.map((r) => r.raw_key).filter((k) => k.startsWith(SHARED_RAW_PREFIX));
+  if (shared.length) {
+    // The range matches the partial index messages_shared_raw.
+    const used = await all<{ raw_key: string }>(
+      env.DB,
+      "SELECT DISTINCT raw_key FROM messages WHERE raw_key >= 'raw/list/' AND raw_key < 'raw/list0' AND raw_key IN (SELECT value FROM json_each(?))",
+      JSON.stringify(shared),
+    );
+    const keep = new Set(used.map((r) => r.raw_key));
+    raws = raws.filter((r) => !keep.has(r.raw_key));
+  }
   const d1 = raws.filter((r) => r.raw_store === 'd1').map((r) => r.raw_key);
   const r2 = [...raws.filter((r) => r.raw_store === 'r2').map((r) => r.raw_key), ...uploadKeys];
   if (d1.length) await (await storeFor(env, settings, 'd1'))?.delete(d1);

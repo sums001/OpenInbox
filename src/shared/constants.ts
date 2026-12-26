@@ -111,6 +111,13 @@ export type Folder = (typeof FOLDERS)[number];
 export const THREAD_FOLDERS = ['inbox', 'archive', 'spam', 'trash'] as const;
 export type ThreadFolder = (typeof THREAD_FOLDERS)[number];
 
+// Who may post to a mailing list.
+export const LIST_POST_POLICIES = ['members', 'domain', 'anyone'] as const;
+export type ListPostPolicy = (typeof LIST_POST_POLICIES)[number];
+// Members per list. A post reaches all of them inside one email() invocation, and the free plan
+// allows 1,000 D1 calls in it: an inbox copy takes 7, or up to 12 with alerts and forwarding on.
+export const LIST_MAX_MEMBERS = 50;
+
 export const LABEL_COLORS = ['slate', 'red', 'orange', 'amber', 'green', 'teal', 'blue', 'indigo', 'violet', 'pink'] as const;
 export type LabelColor = (typeof LABEL_COLORS)[number];
 

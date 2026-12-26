@@ -10,8 +10,8 @@ import type { Env } from '../env';
 import type { AppSettings } from '../db/settings';
 import { all, first, run } from '../db/db';
 import { cfFromEnv } from '../cloudflare/client';
-import { disableRule, listDestinations, listRules, setRuleEnabled, type RoutingRule } from '../cloudflare/email-routing';
-import { notFound } from '../lib/errors';
+import { createDestination, disableRule, listDestinations, listRules, setRuleEnabled, type RoutingRule } from '../cloudflare/email-routing';
+import { errorMessage, HttpError, notFound } from '../lib/errors';
 import { parseJson } from '../lib/json';
 import { createMailbox } from './mailboxes';
 import { getDomain, requireCf } from './domains';
@@ -69,6 +69,29 @@ async function importDestinations(
   if (!stmts.length) return;
   await db.batch(stmts);
   local.sort((a, b) => a.address.localeCompare(b.address));
+}
+
+// Registers the address with Cloudflare, which emails it a verification link, and stores it. One
+// Cloudflare already knows is adopted as it is.
+export async function addForwardDestination(env: Env, settings: AppSettings, address: string): Promise<{ verified: boolean }> {
+  const cf = await requireCf(env, settings);
+  let created;
+  try {
+    created = await createDestination(cf, settings.cfAccountId!, address);
+  } catch (e) {
+    const existing = (await listDestinations(cf, settings.cfAccountId!)).find((d) => d.email.toLowerCase() === address);
+    if (!existing) throw new HttpError(400, 'destination_failed', errorMessage(e));
+    created = existing;
+  }
+  await run(
+    env.DB,
+    'INSERT INTO forward_destinations (address, cf_id, verified_at, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (address) DO UPDATE SET cf_id = excluded.cf_id, verified_at = excluded.verified_at',
+    address,
+    created.id ?? created.tag ?? null,
+    created.verified ? Date.parse(created.verified) : null,
+    Date.now(),
+  );
+  return { verified: !!created.verified };
 }
 
 export interface ForwardRule {

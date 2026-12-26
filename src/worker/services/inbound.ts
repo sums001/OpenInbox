@@ -4,10 +4,11 @@
 //   3. scan with the light MIME scanner (attachments are only located, not decoded)
 //   4. dedupe, thread, spam and filters, then one D1 batch writes everything (FTS via triggers)
 //   5. side effects: forwarding copies, auto-reply
+// Mail to a mailing list address goes to services/lists.ts, which runs 2-5 once per member.
 import type { Env } from '../env';
 import { loadSettings, type AppSettings } from '../db/settings';
 import { all, first, isUniqueViolation, placeholders, run } from '../db/db';
-import { activeStore, storeFor, type BlobStore } from '../storage';
+import { activeStore, SHARED_RAW_PREFIX, storeFor, type BlobStore } from '../storage';
 import { D1BlobStore } from '../storage/d1';
 import { scan, type ScanResult } from '../mail/scan';
 import { decodeWords } from '../mail/headers';
@@ -29,11 +30,12 @@ import { nextSeqStmts } from '../db/sequence';
 import { noteSenderStmt, senderDomain } from './sender-logos';
 import { notifyMailboxMembers, wantsSubject } from './webpush';
 import { notifyWebhooks } from './notify-webhooks';
+import { findList, handleListPost } from './lists';
 
 export interface Recipient {
   mailboxId: number;
   address: string;
-  via: 'exact' | 'plus' | 'catchall';
+  via: 'exact' | 'plus' | 'catchall' | 'list';
 }
 
 export async function resolveRecipient(db: D1Database, rcpt: string): Promise<Recipient | null> {
@@ -157,7 +159,7 @@ interface Context {
   settings: AppSettings;
 }
 
-async function storeRaw(store: BlobStore, key: string, bytes: Uint8Array): Promise<'d1' | 'r2' | null> {
+export async function storeRaw(store: BlobStore, key: string, bytes: Uint8Array): Promise<'d1' | 'r2' | null> {
   if (bytes.byteLength > store.maxBytes) return null;
   await store.put(key, bytes, 'message/rfc822');
   return store.kind;
@@ -181,6 +183,9 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
   if (!settings.setupCompletedAt) return reject('This mail server is not set up yet.');
   const limit = settings.maxInboundMb * 1024 * 1024;
   if (size > limit) return reject(`Message too large (limit ${settings.maxInboundMb} MB).`);
+  // Lists before mailboxes' plus addressing and the catch-all, which would otherwise claim them.
+  const list = await findList(env.DB, rcpt);
+  if (list) return handleListPost({ env, settings }, message, ctx, list, envelopeFrom);
   const recipient = await resolveRecipient(env.DB, rcpt);
   if (!recipient) return reject('550 5.1.1 Unknown recipient.');
   if (envelopeFrom && (await isBlocked(env.DB, recipient.mailboxId, envelopeFrom))) return reject('Message rejected by the recipient.');
@@ -197,7 +202,9 @@ export interface IngestOptions {
   ctx?: ExecutionContext;
   folderOverride?: 'inbox' | 'archive' | 'trash' | 'spam';
   markRead?: boolean;
-  existingRaw?: { key: string; store: 'd1' | 'r2' }; // retry of a message whose raw is already kept
+  existingRaw?: { key: string; store: 'd1' | 'r2' }; // the raw is already kept: a retry, or a list post
+  scanned?: ScanResult; // already scanned (a list post, ingested once per member)
+  repeat?: boolean; // an earlier copy of this list post already sent the webhooks and counted the raw's size
 }
 
 export type IngestResult = { status: 'delivered' | 'spam' | 'duplicate' | 'unparsed' | 'rejected'; messageId?: number; threadId?: number };
@@ -221,7 +228,7 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
 
   let s: ScanResult;
   try {
-    s = scan(bytes);
+    s = o.scanned ?? scan(bytes);
   } catch (e) {
     logError('inbound.scan_failed', e, { to: o.rcpt, size: bytes.byteLength });
     return storeUnparsed(c, o, bytes.byteLength, rawKey, rawStore, e instanceof Error ? e.message : String(e));
@@ -401,7 +408,7 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
   stmts.push(
     dailyStatStmt(db, mailboxId, spamReason ? 'spam' : 'received'),
     counterStmt(db, 'messages', 1),
-    ...(rawStore === 'd1' ? [counterStmt(db, 'raw_d1_bytes', bytes.byteLength)] : []),
+    ...(rawStore === 'd1' && !o.repeat ? [counterStmt(db, 'raw_d1_bytes', bytes.byteLength)] : []),
     inboundLogStmt(db, {
       from: o.envelopeFrom || p.from.address,
       to: o.rcpt,
@@ -430,7 +437,7 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
     threaded: !!thread,
   });
 
-  if (o.message && o.ctx) {
+  if (o.message && o.ctx && !o.repeat) {
     const event = spamReason ? 'spam' : 'received';
     const link = settings.appUrl ? `${settings.appUrl.replace(/\/+$/, '')}/mail/${mailboxId}/${folder}/${threadId}` : null;
     o.ctx.waitUntil(
@@ -493,7 +500,7 @@ async function sideEffects(c: Context, o: IngestOptions, mailboxId: number, thre
 }
 
 async function deleteRaw(c: Context, key: string, kind: 'd1' | 'r2' | null): Promise<void> {
-  if (!kind) return;
+  if (!kind || key.startsWith(SHARED_RAW_PREFIX)) return;
   const store = await storeFor(c.env, c.settings, kind);
   await store?.delete([key]).catch(() => undefined);
 }

@@ -16,6 +16,10 @@ export interface BlobStore {
   delete(keys: string[]): Promise<void>;
 }
 
+// Raw copies under this prefix belong to every inbox copy of one mailing list post, so they are
+// deleted only with the last of them (see deleteBlobs).
+export const SHARED_RAW_PREFIX = 'raw/list/';
+
 const r2Cache = new Map<string, R2S3Store>();
 
 export async function r2Store(env: Env, settings: AppSettings): Promise<R2S3Store | null> {
