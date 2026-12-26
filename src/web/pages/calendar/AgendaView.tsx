@@ -48,7 +48,7 @@ export function AgendaView({
 
   return (
     <div className="scroll-thin h-full overflow-y-auto bg-surface">
-      <div className="mx-auto max-w-3xl pb-10">
+      <div className="mx-auto max-w-3xl pb-[max(2.5rem,env(safe-area-inset-bottom))]">
         {groups.map(({ day, items }) => {
           const today = isTodayLocal(day);
           return (

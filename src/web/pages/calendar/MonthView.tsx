@@ -31,7 +31,7 @@ export function MonthView({
           </div>
         ))}
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-6">
+      <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-6 overflow-hidden pb-[env(safe-area-inset-bottom)]">
         {days.map((day, idx) => {
           const inMonth = day.getMonth() === monthIndex;
           const today = isTodayLocal(day);

@@ -118,7 +118,7 @@ export function TimeGridView({
       </div>
 
       {/* Scrollable 24-hour grid */}
-      <div ref={scrollerRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollerRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
         <div
           className={cn(
             'relative grid',

@@ -1,0 +1,328 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:test';
+import { useFakeApis } from '../helpers/fake';
+import { Client, setupInstance } from '../helpers/client';
+import { SUBSCRIPTION_TTL_MS } from '../../src/worker/services/calendar-subscriptions';
+
+interface World {
+  admin: Client;
+  bob: Client;
+  eve: Client;
+  anon: Client;
+  domain2Id: number;
+  bobEmail: string;
+  eveEmail: string;
+}
+
+async function createUserClient(admin: Client, name: string, localPart: string, domainId: number, domainName: string): Promise<Client> {
+  const created = await admin.post('/api/admin/users', { name, role: 'member', newMailbox: { localPart, domainId } });
+  const c = new Client();
+  await c.init();
+  await c.post('/api/auth/login', { email: `${localPart}@${domainName}`, password: created.password });
+  await c.post('/api/account/password', { next: `${localPart} secure pass 123` });
+  return c;
+}
+
+async function buildWorld(): Promise<World> {
+  useFakeApis();
+  const admin = new Client();
+  const { domainId } = await setupInstance(admin);
+  // Add a second domain in the same D1 database for cross-domain sharing tests.
+  const added = await admin.post('/api/admin/domains', { zoneId: 'zone_gmail', replaceMx: true });
+  const domain2Id = added.id as number;
+  const bob = await createUserClient(admin, 'Bob Cross', 'bob', domain2Id, 'workspace.dev');
+  const eve = await createUserClient(admin, 'Eve Other', 'eve', domainId, 'example.com');
+  const anon = new Client();
+  await anon.init();
+  return { admin, bob, eve, anon, domain2Id, bobEmail: 'bob@workspace.dev', eveEmail: 'eve@example.com' };
+}
+
+describe('Calendar API & cross-domain sharing', () => {
+  let w: World;
+  beforeEach(async () => {
+    w = await buildWorld();
+  });
+
+  it('auto-provisions default Personal calendar, enforces CRUD rules, and protects last calendar', async () => {
+    // Delete admin's auto-created calendar to verify lazy provisioning on first load for existing users.
+    await env.DB.prepare('DELETE FROM calendars').run();
+
+    const firstLoad = await w.admin.get('/api/calendar/calendars');
+    expect(firstLoad.calendars).toHaveLength(1);
+    expect(firstLoad.calendars[0]).toMatchObject({ name: 'Personal', isDefault: true, isOwner: true, isVisible: true });
+    const personalId = firstLoad.calendars[0].id as number;
+
+    // Cannot delete the last remaining calendar.
+    expect(await w.admin.status('DELETE', `/api/calendar/calendars/${personalId}`)).toBe(400);
+
+    // Second load does not duplicate Personal.
+    const secondLoad = await w.admin.get('/api/calendar/calendars');
+    expect(secondLoad.calendars).toHaveLength(1);
+
+    // Create a second calendar and set it as default.
+    const work = await w.admin.post('/api/calendar/calendars', {
+      name: 'Work',
+      description: 'Team meetings',
+      color: '#0d9488',
+      isDefault: true,
+    });
+    expect(work.isDefault).toBe(true);
+
+    const afterCreate = await w.admin.get('/api/calendar/calendars');
+    const personalAfter = afterCreate.calendars.find((c: { id: number }) => c.id === personalId);
+    expect(personalAfter.isDefault).toBe(false);
+
+    // Deleting the default calendar reassigns default to the remaining calendar.
+    await w.admin.del(`/api/calendar/calendars/${work.id}`);
+    const afterDelete = await w.admin.get('/api/calendar/calendars');
+    expect(afterDelete.calendars).toHaveLength(1);
+    expect(afterDelete.calendars[0]).toMatchObject({ id: personalId, isDefault: true });
+  });
+
+  it('creates, updates, expands recurring events, and deletes events', async () => {
+    const cals = await w.admin.get('/api/calendar/calendars');
+    const calId = cals.calendars[0].id as number;
+
+    const start = Date.UTC(2026, 4, 4, 9, 0, 0); // Mon May 4 2026
+    const end = Date.UTC(2026, 4, 4, 10, 0, 0);
+    const created = await w.admin.post('/api/calendar/events', {
+      calendarId: calId,
+      title: 'Weekly Sync',
+      description: 'Sprint check-in',
+      location: 'Room 1',
+      startAt: start,
+      endAt: end,
+      allDay: false,
+      timezone: 'UTC',
+      rrule: 'FREQ=WEEKLY;COUNT=3',
+    });
+    expect(created.uid).toBeTruthy();
+
+    const allDay = await w.admin.post('/api/calendar/events', {
+      calendarId: calId,
+      title: 'Launch Day',
+      description: '',
+      location: '',
+      startAt: Date.UTC(2026, 4, 12),
+      endAt: Date.UTC(2026, 4, 13),
+      allDay: true,
+      timezone: 'UTC',
+      rrule: null,
+    });
+
+    const listed = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 4, 1)}&end=${Date.UTC(2026, 4, 31)}`);
+    const syncs = listed.events.filter((e: { eventId: number }) => e.eventId === created.id);
+    expect(syncs).toHaveLength(3);
+    expect(listed.events.some((e: { eventId: number; allDay: boolean }) => e.eventId === allDay.id && e.allDay)).toBe(true);
+
+    await w.admin.patch(`/api/calendar/events/${created.id}`, { title: 'Weekly Sync Updated' });
+    const updated = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 4, 1)}&end=${Date.UTC(2026, 4, 31)}`);
+    expect(updated.events.find((e: { eventId: number }) => e.eventId === created.id).title).toBe('Weekly Sync Updated');
+
+    await w.admin.del(`/api/calendar/events/${created.id}`);
+    const afterDel = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 4, 1)}&end=${Date.UTC(2026, 4, 31)}`);
+    expect(afterDel.events.filter((e: { eventId: number }) => e.eventId === created.id)).toHaveLength(0);
+  });
+
+  it('enforces auth, CSRF, isolation, and cross-domain read/write sharing permissions', async () => {
+    const adminCals = await w.admin.get('/api/calendar/calendars');
+    const adminCalId = adminCals.calendars[0].id as number;
+    const ev = await w.admin.post('/api/calendar/events', {
+      calendarId: adminCalId,
+      title: 'Admin Planning',
+      description: '',
+      location: '',
+      startAt: Date.UTC(2026, 5, 10, 14, 0, 0),
+      endAt: Date.UTC(2026, 5, 10, 15, 0, 0),
+      allDay: false,
+      timezone: 'UTC',
+      rrule: null,
+    });
+
+    // Anonymous gets 401.
+    expect(await w.anon.status('GET', '/api/calendar/calendars')).toBe(401);
+    expect(await w.anon.status('GET', `/api/calendar/events?start=0&end=1000`)).toBe(401);
+
+    // Invalid CSRF gets 403.
+    const badCsrf = await w.admin.request('POST', '/api/calendar/calendars', { name: 'Bad' }, { 'X-CSRF-Token': 'wrong' });
+    expect(badCsrf.status).toBe(403);
+
+    // Unrelated user Eve gets 404.
+    expect(await w.eve.status('PATCH', `/api/calendar/calendars/${adminCalId}`, { name: 'Hacked' })).toBe(404);
+    expect(await w.eve.status('GET', `/api/calendar/calendars/${adminCalId}/shares`)).toBe(404);
+    expect(await w.eve.status('PATCH', `/api/calendar/events/${ev.id}`, { title: 'Hacked' })).toBe(404);
+
+    // Validation errors on sharing without leaking user list.
+    expect(await w.admin.status('POST', `/api/calendar/calendars/${adminCalId}/shares`, { email: 'admin@example.com', permission: 'read' })).toBe(400);
+    expect(await w.admin.status('POST', `/api/calendar/calendars/${adminCalId}/shares`, { email: 'ghost@nowhere.test', permission: 'read' })).toBe(404);
+
+    // Cross-domain share with bob@workspace.dev as READ.
+    const share = await w.admin.post(`/api/calendar/calendars/${adminCalId}/shares`, { email: w.bobEmail, permission: 'read' });
+    expect(share.permission).toBe('read');
+    // Duplicate share returns 409.
+    expect(await w.admin.status('POST', `/api/calendar/calendars/${adminCalId}/shares`, { email: w.bobEmail, permission: 'write' })).toBe(409);
+
+    // Bob sees the shared calendar & event, can recolor/hide his view.
+    const bobCals = await w.bob.get('/api/calendar/calendars');
+    const sharedCal = bobCals.calendars.find((c: { id: number }) => c.id === adminCalId);
+    expect(sharedCal).toMatchObject({ isOwner: false, permission: 'read', ownerEmail: 'admin@example.com' });
+    await w.bob.patch(`/api/calendar/calendars/${adminCalId}/shares`, { colorOverride: '#dc2626' });
+    const bobEvents = await w.bob.get(`/api/calendar/events?start=${Date.UTC(2026, 5, 1)}&end=${Date.UTC(2026, 5, 30)}`);
+    expect(bobEvents.events.find((e: { eventId: number }) => e.eventId === ev.id)).toMatchObject({ canEdit: false, calendarColor: '#dc2626' });
+
+    // Read-only recipient cannot edit/create/delete events, rename/delete calendar, or manage shares.
+    expect(await w.bob.status('POST', '/api/calendar/events', { calendarId: adminCalId, title: 'Nope', startAt: 1000, endAt: 2000 })).toBe(403);
+    expect(await w.bob.status('PATCH', `/api/calendar/events/${ev.id}`, { title: 'Nope' })).toBe(403);
+    expect(await w.bob.status('DELETE', `/api/calendar/events/${ev.id}`)).toBe(403);
+    expect(await w.bob.status('PATCH', `/api/calendar/calendars/${adminCalId}`, { name: 'Renamed' })).toBe(403);
+    expect(await w.bob.status('DELETE', `/api/calendar/calendars/${adminCalId}`)).toBe(403);
+    expect(await w.bob.status('GET', `/api/calendar/calendars/${adminCalId}/shares`)).toBe(403);
+
+    // Upgrade Bob to WRITE.
+    await w.admin.patch(`/api/calendar/calendars/${adminCalId}/shares`, { shareId: share.id, permission: 'write' });
+    const bobCreated = await w.bob.post('/api/calendar/events', {
+      calendarId: adminCalId,
+      title: 'Bob Added',
+      description: '',
+      location: '',
+      startAt: Date.UTC(2026, 5, 11, 10, 0, 0),
+      endAt: Date.UTC(2026, 5, 11, 11, 0, 0),
+      allDay: false,
+      timezone: 'UTC',
+      rrule: null,
+    });
+    await w.bob.patch(`/api/calendar/events/${bobCreated.id}`, { title: 'Bob Updated' });
+
+    // Still cannot delete calendar, manage shares, or move event to Eve's calendar.
+    const eveCals = await w.eve.get('/api/calendar/calendars');
+    expect(await w.bob.status('PATCH', `/api/calendar/events/${bobCreated.id}`, { calendarId: eveCals.calendars[0].id })).toBe(404);
+    expect(await w.bob.status('DELETE', `/api/calendar/calendars/${adminCalId}`)).toBe(403);
+    expect(await w.bob.status('GET', `/api/calendar/calendars/${adminCalId}/shares`)).toBe(403);
+
+    await w.bob.del(`/api/calendar/events/${bobCreated.id}`);
+
+    // Bob leaves the shared calendar; owner's calendar and event stay intact.
+    await w.bob.del(`/api/calendar/calendars/${adminCalId}/shares`);
+    const bobAfterLeave = await w.bob.get('/api/calendar/calendars');
+    expect(bobAfterLeave.calendars.some((c: { id: number }) => c.id === adminCalId)).toBe(false);
+    const adminStillHas = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 5, 1)}&end=${Date.UTC(2026, 5, 30)}`);
+    expect(adminStillHas.events.some((e: { eventId: number }) => e.eventId === ev.id)).toBe(true);
+  });
+
+  it('supports public .ics feed link enable, disable, and immediate token regeneration', async () => {
+    const cals = await w.admin.get('/api/calendar/calendars');
+    const calId = cals.calendars[0].id as number;
+    await w.admin.post('/api/calendar/events', {
+      calendarId: calId,
+      title: 'Public Feed Event',
+      description: 'Visible via token',
+      location: 'Web',
+      startAt: Date.UTC(2026, 7, 1, 12, 0, 0),
+      endAt: Date.UTC(2026, 7, 1, 13, 0, 0),
+      allDay: false,
+      timezone: 'UTC',
+      rrule: null,
+    });
+
+    // Enable feed.
+    const enabled = await w.admin.post(`/api/calendar/calendars/${calId}/ics`, { enabled: true });
+    expect(enabled.icsShareEnabled).toBe(true);
+    const token1 = enabled.icsShareToken as string;
+    expect(token1.length).toBeGreaterThanOrEqual(32);
+
+    // Unauthenticated fetch works with and without .ics suffix.
+    const res1 = await w.anon.request('GET', `/api/calendar/ics/${token1}.ics`);
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('content-type')).toContain('text/calendar');
+    const body1 = await res1.text();
+    expect(body1).toContain('BEGIN:VCALENDAR');
+    expect(body1).toContain('SUMMARY:Public Feed Event');
+
+    const res1Plain = await w.anon.request('GET', `/api/calendar/ics/${token1}`);
+    expect(res1Plain.status).toBe(200);
+
+    // Disable feed -> immediately 404.
+    await w.admin.post(`/api/calendar/calendars/${calId}/ics`, { enabled: false });
+    expect(await w.anon.status('GET', `/api/calendar/ics/${token1}.ics`)).toBe(404);
+
+    // Re-enable and regenerate -> old token 404, new token 200.
+    const regen = await w.admin.post(`/api/calendar/calendars/${calId}/ics`, { enabled: true, regenerate: true });
+    const token2 = regen.icsShareToken as string;
+    expect(token2).not.toBe(token1);
+    expect(await w.anon.status('GET', `/api/calendar/ics/${token1}.ics`)).toBe(404);
+    expect(await w.anon.status('GET', `/api/calendar/ics/${token2}.ics`)).toBe(200);
+  });
+
+  it('subscribes to external .ics feeds, caches/recovers on outages, and blocks SSRF & unsafe redirects', async () => {
+    const sampleIcs = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'X-WR-CALNAME:Holidays',
+      'BEGIN:VEVENT',
+      'UID:hol-1@ics.example.org',
+      'DTSTART;VALUE=DATE:20260907',
+      'DTEND;VALUE=DATE:20260908',
+      'SUMMARY:Labor Day',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    let upstreamMode: 'ok' | 'updated' | 'error' = 'ok';
+    const origFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://ics.example.org/holidays.ics') {
+        if (upstreamMode === 'error') return new Response('Unavailable', { status: 503 });
+        const body = upstreamMode === 'updated' ? sampleIcs.replace('Labor Day', 'Updated Labor Day') : sampleIcs;
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/calendar' } });
+      }
+      if (url === 'https://ics.example.org/redirect.ics') {
+        return new Response(null, { status: 302, headers: { Location: 'http://127.0.0.1/private.ics' } });
+      }
+      return origFetch(input as RequestInfo, init);
+    });
+
+    // Direct SSRF URLs are rejected immediately with 400.
+    expect(await w.admin.status('POST', '/api/calendar/subscriptions', { name: 'Local', url: 'http://127.0.0.1/cal.ics', color: '#0d9488' })).toBe(400);
+    expect(await w.admin.status('POST', '/api/calendar/subscriptions', { name: 'Meta', url: 'http://169.254.169.254/latest', color: '#0d9488' })).toBe(400);
+
+    // Subscribe to valid feed.
+    const sub = await w.admin.post('/api/calendar/subscriptions', {
+      name: 'Public Holidays',
+      url: 'https://ics.example.org/holidays.ics',
+      color: '#d97706',
+    });
+    expect(sub.lastError).toBeNull();
+
+    const evs1 = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 8, 1)}&end=${Date.UTC(2026, 8, 30)}`);
+    expect(evs1.events.find((e: { uid: string }) => e.uid === 'hol-1@ics.example.org')).toMatchObject({
+      title: 'Labor Day',
+      allDay: true,
+      canEdit: false,
+      source: 'subscription',
+    });
+
+    // Refresh picks up updated feed.
+    upstreamMode = 'updated';
+    const refreshed = await w.admin.post(`/api/calendar/subscriptions/${sub.id}/refresh`, {});
+    expect(refreshed.lastError).toBeNull();
+    const evs2 = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 8, 1)}&end=${Date.UTC(2026, 8, 30)}`);
+    expect(evs2.events.find((e: { uid: string }) => e.uid === 'hol-1@ics.example.org').title).toBe('Updated Labor Day');
+
+    // Outage sets lastError while preserving previously cached events and keeping /events 200.
+    upstreamMode = 'error';
+    await env.DB.prepare('UPDATE calendar_subscriptions SET last_synced_at = ? WHERE id = ?').bind(Date.now() - SUBSCRIPTION_TTL_MS - 10_000, sub.id).run();
+    const evs3 = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 8, 1)}&end=${Date.UTC(2026, 8, 30)}`);
+    expect(evs3.events.find((e: { uid: string }) => e.uid === 'hol-1@ics.example.org').title).toBe('Updated Labor Day');
+    const calsAfterOutage = await w.admin.get('/api/calendar/calendars');
+    expect(calsAfterOutage.subscriptions.find((s: { id: number }) => s.id === sub.id).lastError).toContain('503');
+
+    // Redirect to loopback is blocked cleanly during sync.
+    const badRedirect = await w.admin.post('/api/calendar/subscriptions', {
+      name: 'Evil Redirect',
+      url: 'https://ics.example.org/redirect.ics',
+      color: '#dc2626',
+    });
+    expect(badRedirect.lastError).toMatch(/Private or local IP/i);
+  });
+});

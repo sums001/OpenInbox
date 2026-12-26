@@ -250,7 +250,7 @@ export default function CalendarPage() {
       {/* Sidebar */}
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-40 w-[296px] bg-bg shadow-pop transition-transform md:static md:z-auto md:w-64 md:shrink-0 md:translate-x-0 md:border-r md:border-border md:shadow-none',
+          'fixed inset-y-0 left-0 z-40 w-[296px] bg-bg pl-[env(safe-area-inset-left)] shadow-pop transition-transform md:static md:z-auto md:w-64 md:shrink-0 md:translate-x-0 md:border-r md:border-border md:pl-0 md:shadow-none',
           drawer ? 'translate-x-0' : '-translate-x-full',
         )}
       >
@@ -282,7 +282,7 @@ export default function CalendarPage() {
       {/* Main calendar panel */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Toolbar */}
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-bg px-3 py-2 sm:flex-nowrap sm:gap-3 sm:px-4">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-bg pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] py-2 sm:flex-nowrap sm:gap-3 sm:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1rem,env(safe-area-inset-left))]">
           <div className="flex items-center gap-1.5">
             <button
               type="button"

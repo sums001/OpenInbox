@@ -1,0 +1,263 @@
+import { describe, expect, it } from 'vitest';
+import { escapeIcsText, foldIcsLine, parseIcsCalendar, serializeIcsCalendar } from '../../src/shared/ics';
+import { expandEventOccurrences, isValidRrule } from '../../src/shared/rrule';
+import { validateSubscriptionUrl } from '../../src/worker/services/ssrf';
+
+describe('ICS serializer & parser', () => {
+  it('serializes valid VCALENDAR/VEVENT with CRLF, escaping, and round-trips cleanly', () => {
+    const startAt = Date.UTC(2026, 4, 15, 14, 30, 0);
+    const endAt = Date.UTC(2026, 4, 15, 15, 45, 0);
+    const ics = serializeIcsCalendar({
+      name: 'Work, Team; Alpha\\Beta',
+      description: 'Line 1\nLine 2',
+      events: [
+        {
+          uid: 'ev-1@openinbox',
+          title: 'Sync, Q2; Review\\Plan',
+          description: 'Agenda:\n1. Metrics, OKRs\n2. Roadmap; dates',
+          location: 'Room A, Floor 3; Building \\1',
+          startAt,
+          endAt,
+          allDay: false,
+          timezone: 'UTC',
+          rrule: 'FREQ=WEEKLY;INTERVAL=2',
+          updatedAt: startAt,
+        },
+      ],
+      nowMs: startAt,
+    });
+
+    expect(ics).toContain('\r\n');
+    expect(ics).not.toMatch(/[^\r]\n/);
+    expect(ics).toContain('BEGIN:VCALENDAR\r\n');
+    expect(ics).toContain('VERSION:2.0\r\n');
+    expect(ics).toContain('SUMMARY:Sync\\, Q2\\; Review\\\\Plan\r\n');
+    expect(ics).toContain('END:VCALENDAR\r\n');
+
+    const parsed = parseIcsCalendar(ics);
+    expect(parsed.calendarName).toBe('Work, Team; Alpha\\Beta');
+    expect(parsed.events).toHaveLength(1);
+    expect(parsed.events[0]).toMatchObject({
+      uid: 'ev-1@openinbox',
+      title: 'Sync, Q2; Review\\Plan',
+      description: 'Agenda:\n1. Metrics, OKRs\n2. Roadmap; dates',
+      location: 'Room A, Floor 3; Building \\1',
+      startAt,
+      endAt,
+      allDay: false,
+      rrule: 'FREQ=WEEKLY;INTERVAL=2',
+    });
+  });
+
+  it('folds UTF-8 multi-byte lines at 75 octets without splitting characters', () => {
+    const emojiTitle = 'SUMMARY:' + '🚀🎉✨こんにちは世界'.repeat(10);
+    const folded = foldIcsLine(emojiTitle, 75);
+    const lines = folded.split('\r\n');
+    expect(lines.length).toBeGreaterThan(1);
+    const enc = new TextEncoder();
+    for (const line of lines) {
+      expect(enc.encode(line).byteLength).toBeLessThanOrEqual(75);
+      expect(line).not.toContain('\uFFFD');
+    }
+    const unfolded = folded.replace(/\r\n /g, '');
+    expect(unfolded).toBe(emojiTitle);
+    expect(escapeIcsText('a;b,c\\d\ne')).toBe('a\\;b\\,c\\\\d\\ne');
+  });
+
+  it('handles all-day events with exclusive DTEND and multi-day spans', () => {
+    const startAt = Date.UTC(2026, 6, 1);
+    const endAt = Date.UTC(2026, 6, 4); // 3-day all-day event (Jul 1, 2, 3)
+    const ics = serializeIcsCalendar({
+      name: 'Trips',
+      events: [
+        {
+          uid: 'trip-1@openinbox',
+          title: 'Summer Retreat',
+          description: '',
+          location: 'Lake',
+          startAt,
+          endAt,
+          allDay: true,
+          timezone: 'UTC',
+          rrule: null,
+        },
+        {
+          uid: 'one-day@openinbox',
+          title: 'Zero-duration fallback',
+          description: '',
+          location: '',
+          startAt,
+          endAt: startAt,
+          allDay: true,
+          timezone: 'UTC',
+          rrule: null,
+        },
+      ],
+    });
+
+    expect(ics).toContain('DTSTART;VALUE=DATE:20260701\r\n');
+    expect(ics).toContain('DTEND;VALUE=DATE:20260704\r\n');
+    expect(ics).toContain('DTEND;VALUE=DATE:20260702\r\n');
+
+    const parsed = parseIcsCalendar(ics);
+    expect(parsed.events).toHaveLength(2);
+    expect(parsed.events[0]).toMatchObject({ allDay: true, startAt, endAt });
+    expect(parsed.events[1]).toMatchObject({ allDay: true, startAt, endAt: startAt + 86_400_000 });
+  });
+
+  it('parses TZID, DURATION, ignores nested VALARM fields, skips CANCELLED, and keeps EXDATE', () => {
+    const raw = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'X-WR-CALNAME:Mixed Feed',
+      'BEGIN:VEVENT',
+      'UID:tz-1@test',
+      'DTSTART;TZID=America/New_York:20260115T090000',
+      'DURATION:PT1H30M',
+      'SUMMARY:Morning Standup',
+      'DESCRIPTION:Real event description',
+      'RRULE:FREQ=DAILY;COUNT=5',
+      'EXDATE;TZID=America/New_York:20260117T090000',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'SUMMARY:Alarm Summary Must Be Ignored',
+      'DESCRIPTION:Alarm Description Must Be Ignored',
+      'TRIGGER:-PT15M',
+      'END:VALARM',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:cancelled-1@test',
+      'DTSTART:20260120T120000Z',
+      'DTEND:20260120T130000Z',
+      'STATUS:CANCELLED',
+      'SUMMARY:Should Not Appear',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:berlin-1@test',
+      'DTSTART;TZID=Europe/Berlin:20260710T100000',
+      'DTEND;TZID=Europe/Berlin:20260710T110000',
+      'SUMMARY:Berlin Summer Meeting',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const parsed = parseIcsCalendar(raw);
+    expect(parsed.calendarName).toBe('Mixed Feed');
+    expect(parsed.events).toHaveLength(2);
+
+    const standup = parsed.events[0];
+    expect(standup.title).toBe('Morning Standup');
+    expect(standup.description).toBe('Real event description');
+    // 2026-01-15 09:00 EST (UTC-5) = 14:00Z
+    expect(standup.startAt).toBe(Date.UTC(2026, 0, 15, 14, 0, 0));
+    expect(standup.endAt).toBe(Date.UTC(2026, 0, 15, 15, 30, 0));
+    expect(standup.exdates).toEqual([Date.UTC(2026, 0, 17, 14, 0, 0)]);
+
+    const berlin = parsed.events[1];
+    // 2026-07-10 10:00 CEST (UTC+2) = 08:00Z
+    expect(berlin.startAt).toBe(Date.UTC(2026, 6, 10, 8, 0, 0));
+    expect(berlin.endAt).toBe(Date.UTC(2026, 6, 10, 9, 0, 0));
+  });
+});
+
+describe('RRULE validation and expansion', () => {
+  it('validates RRULE strings', () => {
+    expect(isValidRrule(null)).toBe(true);
+    expect(isValidRrule('FREQ=WEEKLY;BYDAY=MO,WE,FR')).toBe(true);
+    expect(isValidRrule('FREQ=MONTHLY;BYDAY=-1FR;COUNT=6')).toBe(true);
+    expect(isValidRrule('FREQ=YEARLY;UNTIL=20301231T235959Z')).toBe(true);
+    expect(isValidRrule('FREQ=MINUTELY')).toBe(false);
+    expect(isValidRrule('FREQ=DAILY;INTERVAL=0')).toBe(false);
+    expect(isValidRrule('NOT_AN_RRULE')).toBe(false);
+  });
+
+  it('expands DAILY, WEEKLY BYDAY, MONTHLY, YEARLY, COUNT, UNTIL, and EXDATE', () => {
+    const start = Date.UTC(2026, 0, 5, 10, 0, 0); // Monday Jan 5 2026
+    const end = start + 3_600_000;
+
+    // Daily with EXDATE and COUNT
+    const daily = expandEventOccurrences(
+      { startAt: start, endAt: end, allDay: false, timezone: 'UTC', rrule: 'FREQ=DAILY;COUNT=3' },
+      Date.UTC(2026, 0, 1),
+      Date.UTC(2026, 0, 20),
+      new Set([Date.UTC(2026, 0, 6, 10, 0, 0)]),
+    );
+    expect(daily.map((o) => new Date(o.startAt).getUTCDate())).toEqual([5, 7, 8]);
+
+    // Weekly MO,WE,FR with UNTIL
+    const weekly = expandEventOccurrences(
+      { startAt: start, endAt: end, allDay: false, timezone: 'UTC', rrule: 'FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20260114T235959Z' },
+      Date.UTC(2026, 0, 1),
+      Date.UTC(2026, 0, 31),
+    );
+    expect(weekly.map((o) => new Date(o.startAt).getUTCDate())).toEqual([5, 7, 9, 12, 14]);
+
+    // Monthly last Friday
+    const monthly = expandEventOccurrences(
+      { startAt: Date.UTC(2026, 0, 1), endAt: Date.UTC(2026, 0, 2), allDay: true, timezone: 'UTC', rrule: 'FREQ=MONTHLY;BYDAY=-1FR;COUNT=3' },
+      Date.UTC(2026, 0, 1),
+      Date.UTC(2026, 5, 1),
+    );
+    expect(monthly.map((o) => new Date(o.startAt).toISOString().slice(0, 10))).toEqual(['2026-01-30', '2026-02-27', '2026-03-27']);
+
+    // Yearly
+    const yearly = expandEventOccurrences(
+      { startAt: Date.UTC(2026, 3, 10), endAt: Date.UTC(2026, 3, 11), allDay: true, timezone: 'UTC', rrule: 'FREQ=YEARLY' },
+      Date.UTC(2028, 0, 1),
+      Date.UTC(2030, 0, 1),
+    );
+    expect(yearly.map((o) => new Date(o.startAt).toISOString().slice(0, 10))).toEqual(['2028-04-10', '2029-04-10']);
+  });
+});
+
+describe('SSRF subscription URL validator', () => {
+  it('allows public http/https URLs', () => {
+    expect(validateSubscriptionUrl('https://calendar.google.com/calendar/ical/test/basic.ics').hostname).toBe('calendar.google.com');
+    expect(validateSubscriptionUrl('http://ical.example.org/holidays.ics').protocol).toBe('http:');
+  });
+
+  it('blocks non-http protocols, credentials, local hostnames, and single-label hosts', () => {
+    const blocked = [
+      'file:///etc/passwd',
+      'ftp://example.com/cal.ics',
+      'javascript:alert(1)',
+      'data:text/calendar,BEGIN:VCALENDAR',
+      'https://user:pass@example.com/cal.ics',
+      'http://localhost/cal.ics',
+      'https://sub.localhost/cal.ics',
+      'http://nas.local/cal.ics',
+      'http://internal.internal/cal.ics',
+      'http://router.home.arpa/cal.ics',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'http://intranet/cal.ics',
+    ];
+    for (const url of blocked) {
+      expect(() => validateSubscriptionUrl(url), `should block ${url}`).toThrow();
+    }
+  });
+
+  it('blocks private, loopback, link-local, hex/integer IPv4, and private/mapped IPv6 addresses', () => {
+    const blocked = [
+      'http://127.0.0.1/cal.ics',
+      'http://10.0.0.1/cal.ics',
+      'http://172.16.0.1/cal.ics',
+      'http://172.31.255.255/cal.ics',
+      'http://192.168.1.1/cal.ics',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://100.64.0.1/cal.ics',
+      'http://0.0.0.0/cal.ics',
+      'http://0x7f000001/cal.ics',
+      'http://2130706433/cal.ics',
+      'http://[::1]/cal.ics',
+      'http://[::]/cal.ics',
+      'http://[fe80::1]/cal.ics',
+      'http://[fc00::1]/cal.ics',
+      'http://[fd00::1]/cal.ics',
+      'http://[::ffff:127.0.0.1]/cal.ics',
+      'http://[::ffff:169.254.169.254]/cal.ics',
+    ];
+    for (const url of blocked) {
+      expect(() => validateSubscriptionUrl(url), `should block ${url}`).toThrow();
+    }
+  });
+});
