@@ -668,7 +668,8 @@ admin.post('/calendar/disable', async (c) => {
     c.env.DB.prepare('DELETE FROM calendar_shares'),
     c.env.DB.prepare('DELETE FROM calendar_subscriptions'),
     c.env.DB.prepare('DELETE FROM calendars'),
-    c.env.DB.prepare('UPDATE users SET calendar_enabled = NULL'),
+    c.env.DB.prepare('DELETE FROM caldav_passwords'),
+    c.env.DB.prepare('UPDATE users SET calendar_enabled = NULL, caldav_enabled = 0'),
   ]);
   await saveSettings(c.env.DB, { calendarGlobalEnabled: 0 });
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'calendar.disabled_globally', target: 'settings', ip: clientIp(c) });

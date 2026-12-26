@@ -1,13 +1,32 @@
 // Zero-dependency CalDAV (WebDAV) XML builders and REPORT parser.
-// Shared between Worker routes and unit tests; designed for Cloudflare Workers Free Plan CPU budget.
+// Designed for Apple Calendar (macOS/iOS), Thunderbird, and DAVx⁵ on Cloudflare Workers Free Plan.
+
+export const CALDAV_BASE = '/api/v1/caldav';
 
 export const DAV_HEADERS: Record<string, string> = {
   DAV: '1, 2, 3, calendar-access',
-  Allow: 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, REPORT',
+  Allow: 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, REPORT, MKCOL',
   'MS-Author-Via': 'DAV',
 };
 
 export const CALDAV_WWW_AUTH = 'Basic realm="OpenInbox CalDAV"';
+
+const WRITE_PRIVS =
+  '<d:privilege><d:read/></d:privilege>' +
+  '<d:privilege><d:read-current-user-privilege-set/></d:privilege>' +
+  '<d:privilege><d:write/></d:privilege>' +
+  '<d:privilege><d:write-properties/></d:privilege>' +
+  '<d:privilege><d:write-content/></d:privilege>' +
+  '<d:privilege><d:bind/></d:privilege>' +
+  '<d:privilege><d:unbind/></d:privilege>';
+
+const READ_PRIVS =
+  '<d:privilege><d:read/></d:privilege>' +
+  '<d:privilege><d:read-current-user-privilege-set/></d:privilege>';
+
+export function syncTokenUri(ctag: string): string {
+  return `http://openinbox.local/ns/sync/${ctag}`;
+}
 
 export function escapeXml(value: string): string {
   return value
@@ -27,11 +46,12 @@ function unescapeXml(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
-export function multistatusXml(responses: string[]): string {
+export function multistatusXml(responses: string[], extraChildren: string[] = []): string {
   return [
     '<?xml version="1.0" encoding="utf-8"?>',
     '<d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ic="http://apple.com/ns/ical/">',
     ...responses,
+    ...extraChildren,
     '</d:multistatus>',
   ].join('\n');
 }
@@ -40,6 +60,21 @@ export function notFoundResponseXml(href: string): string {
   return `<d:response>
   <d:href>${escapeXml(href)}</d:href>
   <d:status>HTTP/1.1 404 Not Found</d:status>
+</d:response>`;
+}
+
+export function principalCollectionResponseXml(principalHref: string): string {
+  return `<d:response>
+  <d:href>${CALDAV_BASE}/principals/</d:href>
+  <d:propstat>
+    <d:prop>
+      <d:resourcetype><d:collection/></d:resourcetype>
+      <d:displayname>Principals</d:displayname>
+      <d:current-user-principal><d:href>${escapeXml(principalHref)}</d:href></d:current-user-principal>
+      <d:current-user-privilege-set>${READ_PRIVS}</d:current-user-privilege-set>
+    </d:prop>
+    <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat>
 </d:response>`;
 }
 
@@ -58,8 +93,13 @@ export function principalResponseXml(opts: {
       <d:displayname>${escapeXml(opts.displayName)}</d:displayname>
       <d:current-user-principal><d:href>${escapeXml(opts.principalHref)}</d:href></d:current-user-principal>
       <d:principal-URL><d:href>${escapeXml(opts.principalHref)}</d:href></d:principal-URL>
+      <d:principal-collection-set><d:href>${CALDAV_BASE}/principals/</d:href></d:principal-collection-set>
       <c:calendar-home-set><d:href>${escapeXml(opts.calendarHomeHref)}</d:href></c:calendar-home-set>
-      <c:calendar-user-address-set><d:href>mailto:${escapeXml(opts.email)}</d:href></c:calendar-user-address-set>
+      <c:calendar-user-address-set>
+        <d:href>mailto:${escapeXml(opts.email)}</d:href>
+        <d:href>${escapeXml(opts.principalHref)}</d:href>
+      </c:calendar-user-address-set>
+      <d:current-user-privilege-set>${WRITE_PRIVS}</d:current-user-privilege-set>
     </d:prop>
     <d:status>HTTP/1.1 200 OK</d:status>
   </d:propstat>
@@ -70,7 +110,9 @@ export function calendarHomeResponseXml(opts: {
   href: string;
   principalHref: string;
   displayName: string;
+  ctag?: string;
 }): string {
+  const ctag = opts.ctag ?? 'home-0';
   return `<d:response>
   <d:href>${escapeXml(opts.href)}</d:href>
   <d:propstat>
@@ -78,6 +120,11 @@ export function calendarHomeResponseXml(opts: {
       <d:resourcetype><d:collection/></d:resourcetype>
       <d:displayname>${escapeXml(opts.displayName)}</d:displayname>
       <d:current-user-principal><d:href>${escapeXml(opts.principalHref)}</d:href></d:current-user-principal>
+      <d:owner><d:href>${escapeXml(opts.principalHref)}</d:href></d:owner>
+      <cs:getctag>${escapeXml(ctag)}</cs:getctag>
+      <d:sync-token>${escapeXml(syncTokenUri(ctag))}</d:sync-token>
+      <c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+      <d:current-user-privilege-set>${WRITE_PRIVS}</d:current-user-privilege-set>
     </d:prop>
     <d:status>HTTP/1.1 200 OK</d:status>
   </d:propstat>
@@ -86,15 +133,14 @@ export function calendarHomeResponseXml(opts: {
 
 export function calendarCollectionResponseXml(opts: {
   href: string;
+  principalHref: string;
   name: string;
   description: string;
   color: string;
   ctag: string;
   canWrite: boolean;
 }): string {
-  const privs = opts.canWrite
-    ? '<d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege><d:privilege><d:write-content/></d:privilege>'
-    : '<d:privilege><d:read/></d:privilege>';
+  const privs = opts.canWrite ? WRITE_PRIVS : READ_PRIVS;
   // Apple Calendar expects #RRGGBBAA or #RRGGBB.
   const color = /^#[0-9a-fA-F]{6}$/.test(opts.color) ? `${opts.color.toUpperCase()}FF` : '#4F46E5FF';
   return `<d:response>
@@ -107,10 +153,13 @@ export function calendarCollectionResponseXml(opts: {
       <ic:calendar-color>${escapeXml(color)}</ic:calendar-color>
       <cs:getctag>${escapeXml(opts.ctag)}</cs:getctag>
       <d:getetag>${escapeXml(`"${opts.ctag}"`)}</d:getetag>
+      <d:sync-token>${escapeXml(syncTokenUri(opts.ctag))}</d:sync-token>
       <c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+      <d:owner><d:href>${escapeXml(opts.principalHref)}</d:href></d:owner>
       <d:supported-report-set>
         <d:supported-report><d:report><c:calendar-query/></d:report></d:supported-report>
         <d:supported-report><d:report><c:calendar-multiget/></d:report></d:supported-report>
+        <d:supported-report><d:report><d:sync-collection/></d:report></d:supported-report>
       </d:supported-report-set>
       <d:current-user-privilege-set>${privs}</d:current-user-privilege-set>
     </d:prop>
@@ -137,8 +186,20 @@ export function eventItemResponseXml(opts: {
 </d:response>`;
 }
 
+export function proppatchAckXml(href: string): string {
+  return multistatusXml([
+    `<d:response>
+  <d:href>${escapeXml(href)}</d:href>
+  <d:propstat>
+    <d:prop/>
+    <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat>
+</d:response>`,
+  ]);
+}
+
 export interface ParsedCaldavReport {
-  kind: 'query' | 'multiget' | 'unknown';
+  kind: 'query' | 'multiget' | 'sync' | 'unknown';
   wantsCalendarData: boolean;
   hrefs: string[];
   timeRange: { startMs: number | null; endMs: number | null } | null;
@@ -160,8 +221,9 @@ function parseCaldavTimestamp(raw: string | undefined): number | null {
 
 export function parseCaldavReportXml(xml: string): ParsedCaldavReport {
   const isMultiget = /<(?:[A-Za-z0-9_-]+:)?calendar-multiget\b/i.test(xml);
-  const isQuery = !isMultiget && /<(?:[A-Za-z0-9_-]+:)?calendar-query\b/i.test(xml);
-  const kind: ParsedCaldavReport['kind'] = isMultiget ? 'multiget' : isQuery ? 'query' : 'unknown';
+  const isSync = !isMultiget && /<(?:[A-Za-z0-9_-]+:)?sync-collection\b/i.test(xml);
+  const isQuery = !isMultiget && !isSync && /<(?:[A-Za-z0-9_-]+:)?calendar-query\b/i.test(xml);
+  const kind: ParsedCaldavReport['kind'] = isMultiget ? 'multiget' : isSync ? 'sync' : isQuery ? 'query' : 'unknown';
 
   const hasPropFilter = /<(?:[A-Za-z0-9_-]+:)?prop\b/i.test(xml);
   const wantsCalendarData = !hasPropFilter || /<(?:[A-Za-z0-9_-]+:)?calendar-data\b/i.test(xml);
@@ -193,4 +255,20 @@ export function parseCaldavReportXml(xml: string): ParsedCaldavReport {
   }
 
   return { kind, wantsCalendarData, hrefs, timeRange };
+}
+
+export function extractProppatchUpdates(xml: string): { displayName?: string; color?: string } {
+  const out: { displayName?: string; color?: string } = {};
+  const nameMatch = /<(?:[A-Za-z0-9_-]+:)?displayname\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?displayname>/i.exec(xml);
+  if (nameMatch) {
+    const val = unescapeXml(nameMatch[1].trim()).slice(0, 80);
+    if (val) out.displayName = val;
+  }
+  const colorMatch = /<(?:[A-Za-z0-9_-]+:)?calendar-color\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?calendar-color>/i.exec(xml);
+  if (colorMatch) {
+    const raw = colorMatch[1].trim();
+    const hex = /^#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$/.exec(raw);
+    if (hex) out.color = `#${hex[1].toLowerCase()}`;
+  }
+  return out;
 }

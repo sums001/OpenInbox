@@ -29,6 +29,7 @@ export interface SessionUser {
   calendarEnabled: boolean | null;
   calendarWeekStart: 'monday' | 'sunday';
   calendarTimeFormat: '24h' | '12h';
+  caldavEnabled: boolean;
 }
 
 export interface Label {

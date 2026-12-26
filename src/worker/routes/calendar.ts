@@ -4,11 +4,16 @@ import type { AppBindings } from '../types';
 import { currentUser } from '../auth/middleware';
 import { all, first, run } from '../db/db';
 import { loadSettings } from '../db/settings';
-import { randomToken } from '../lib/crypto';
+import { randomToken, sha256Hex } from '../lib/crypto';
 import { badRequest, forbidden, HttpError, notFound } from '../lib/errors';
+import { verifyPassword } from '../lib/password';
 import { body, intParam } from '../lib/validate';
+import { clientIp } from '../auth/middleware';
+import { audit } from '../services/audit';
 import { serializeIcsCalendar } from '../../shared/ics';
 import {
+  caldavPasswordCreateSchema,
+  caldavToggleSchema,
   calendarCreateSchema,
   calendarEventCreateSchema,
   calendarEventPatchSchema,
@@ -148,7 +153,8 @@ calendar.post('/disable', async (c) => {
     c.env.DB.prepare('DELETE FROM calendar_shares WHERE shared_with_user_id = ?').bind(user.id),
     c.env.DB.prepare('DELETE FROM calendar_subscriptions WHERE user_id = ?').bind(user.id),
     c.env.DB.prepare('DELETE FROM calendars WHERE owner_user_id = ?').bind(user.id),
-    c.env.DB.prepare('UPDATE users SET calendar_enabled = 0 WHERE id = ?').bind(user.id),
+    c.env.DB.prepare('DELETE FROM caldav_passwords WHERE user_id = ?').bind(user.id),
+    c.env.DB.prepare('UPDATE users SET calendar_enabled = 0, caldav_enabled = 0 WHERE id = ?').bind(user.id),
   ]);
   return c.json({ ok: true, calendarEnabled: false });
 });
@@ -202,6 +208,97 @@ calendar.delete('/calendars/:id', async (c) => {
   const user = currentUser(c);
   const id = intParam(c, 'id');
   await deleteCalendar(c.env.DB, user.id, id);
+  return c.json({ ok: true });
+});
+
+// CalDAV opt-in toggle & dedicated app passwords (never expose secrets or hashes on GET).
+const MAX_CALDAV_PASSWORDS = 20;
+
+calendar.patch('/caldav', async (c) => {
+  const user = currentUser(c);
+  const { enabled } = await body(c, caldavToggleSchema);
+  await run(c.env.DB, 'UPDATE users SET caldav_enabled = ? WHERE id = ?', enabled ? 1 : 0, user.id);
+  return c.json({ ok: true, caldavEnabled: enabled });
+});
+
+calendar.get('/caldav/passwords', async (c) => {
+  const user = currentUser(c);
+  const rows = await all<{
+    id: string;
+    name: string;
+    key_prefix: string;
+    last_used_at: string | null;
+    created_at: string;
+  }>(
+    c.env.DB,
+    'SELECT id, name, key_prefix, last_used_at, created_at FROM caldav_passwords WHERE user_id = ? ORDER BY created_at DESC',
+    user.id,
+  );
+  return c.json({
+    passwords: rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      keyPrefix: r.key_prefix,
+      lastUsedAt: r.last_used_at,
+      createdAt: r.created_at,
+    })),
+  });
+});
+
+calendar.post('/caldav/passwords', async (c) => {
+  const user = currentUser(c);
+  const input = await body(c, caldavPasswordCreateSchema);
+  const row = await first<{ password_hash: string }>(c.env.DB, 'SELECT password_hash FROM users WHERE id = ?', user.id);
+  if (!row || !(await verifyPassword(input.password, row.password_hash))) {
+    throw new HttpError(403, 'wrong_password', 'Your current password is not correct.');
+  }
+  const count = await first<{ n: number }>(c.env.DB, 'SELECT COUNT(*) AS n FROM caldav_passwords WHERE user_id = ?', user.id);
+  if ((count?.n ?? 0) >= MAX_CALDAV_PASSWORDS) {
+    throw badRequest(`You can have at most ${MAX_CALDAV_PASSWORDS} CalDAV app passwords. Revoke one you no longer use.`);
+  }
+  const secret = `oical_${randomToken(24)}`;
+  const keyPrefix = secret.slice(0, 12);
+  const keyHash = await sha256Hex(secret);
+  const id = randomToken(12);
+  const createdAt = new Date().toISOString();
+  await run(
+    c.env.DB,
+    'INSERT INTO caldav_passwords (id, user_id, name, key_prefix, key_hash, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)',
+    id,
+    user.id,
+    input.name,
+    keyPrefix,
+    keyHash,
+    createdAt,
+  );
+  await audit(c.env.DB, {
+    userId: user.id,
+    action: 'calendar.caldav_password_created',
+    target: keyPrefix,
+    details: { name: input.name },
+    ip: clientIp(c),
+  });
+  return c.json({ id, name: input.name, keyPrefix, lastUsedAt: null, createdAt, password: secret }, 201);
+});
+
+calendar.delete('/caldav/passwords/:id', async (c) => {
+  const user = currentUser(c);
+  const id = c.req.param('id').trim();
+  if (!id || id.length > 64) throw badRequest('Invalid app password id.');
+  const existing = await first<{ key_prefix: string }>(
+    c.env.DB,
+    'SELECT key_prefix FROM caldav_passwords WHERE id = ? AND user_id = ?',
+    id,
+    user.id,
+  );
+  if (!existing) throw notFound('App password not found.');
+  await run(c.env.DB, 'DELETE FROM caldav_passwords WHERE id = ? AND user_id = ?', id, user.id);
+  await audit(c.env.DB, {
+    userId: user.id,
+    action: 'calendar.caldav_password_revoked',
+    target: existing.key_prefix,
+    ip: clientIp(c),
+  });
   return c.json({ ok: true });
 });
 

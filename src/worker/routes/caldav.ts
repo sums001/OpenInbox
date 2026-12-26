@@ -1,32 +1,61 @@
-// CalDAV (WebDAV for Calendars) server routes.
-// Authenticated via HTTP Basic Auth using user email + existing OpenInbox API key.
-import { Hono } from 'hono';
+// CalDAV (WebDAV for Calendars) server mounted at /api/v1/caldav.
+// Authenticated via HTTP Basic Auth using user email + dedicated CalDAV app password (oical_…).
+import { Hono, type MiddlewareHandler } from 'hono';
 import type { AppBindings } from '../types';
+import type { Role } from '../../shared/constants';
 import { all, first, run } from '../db/db';
 import { isSetupComplete, loadSettings } from '../db/settings';
+import { sha256Hex } from '../lib/crypto';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
-import { verifyCaldavBasicAuth, type CaldavUser } from '../auth/api-key';
-import { clientIp } from '../auth/middleware';
+import { allowRequest, API_PER_USER } from '../auth/rate-limit';
+import { MINUTE } from '../lib/time';
 import { containsHtmlMarkup, sanitizeDescriptionHtml } from '../../shared/html-sanitize';
 import { parseIcsCalendar, serializeIcsCalendar, type IcsExportEvent } from '../../shared/ics';
 import { expandEventOccurrences, isValidRrule, safeTimeZone } from '../../shared/rrule';
 import {
+  CALDAV_BASE,
   CALDAV_WWW_AUTH,
   calendarCollectionResponseXml,
   calendarHomeResponseXml,
   DAV_HEADERS,
   eventItemResponseXml,
+  extractProppatchUpdates,
   multistatusXml,
   notFoundResponseXml,
   parseCaldavReportXml,
+  principalCollectionResponseXml,
   principalResponseXml,
+  proppatchAckXml,
+  syncTokenUri,
 } from '../../shared/caldav-xml';
 import { getCalendarAccess } from '../services/calendars';
 import type { EventRow } from '../services/calendar-events';
 
 const MAX_PUT_BYTES = 1 * 1024 * 1024; // 1 MB
-const CALDAV_METHODS = ['OPTIONS', 'PROPFIND', 'REPORT', 'GET', 'HEAD', 'PUT', 'DELETE'] as const;
+const CALDAV_PASSWORD_PREFIX = 'oical_';
+const CALDAV_METHODS = ['OPTIONS', 'PROPFIND', 'PROPPATCH', 'REPORT', 'GET', 'HEAD', 'PUT', 'DELETE', 'MKCOL'] as const;
+
+interface CaldavUser {
+  userId: number;
+  email: string;
+  name: string;
+  role: Role;
+  calendarEnabled: boolean;
+  caldavEnabled: boolean;
+}
+
+interface CaldavPasswordRow {
+  id: string;
+  user_id: number;
+  last_used_at: string | null;
+  email: string;
+  name: string;
+  role: Role;
+  status: string;
+  calendar_enabled: number | null;
+  caldav_enabled: number;
+}
 
 type CaldavEnv = AppBindings & {
   Variables: AppBindings['Variables'] & {
@@ -56,6 +85,69 @@ function unauthorizedResponse(): Response {
       'Content-Type': 'text/plain; charset=utf-8',
     },
   });
+}
+
+function decodeBasicHeader(header: string | undefined): { email: string; secret: string } | null {
+  if (!header) return null;
+  const m = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(header.trim());
+  if (!m) return null;
+  let decoded: string;
+  try {
+    const bin = atob(m[1]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    decoded = new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+  const sep = decoded.indexOf(':');
+  if (sep <= 0) return null;
+  const email = decoded.slice(0, sep).trim().toLowerCase();
+  const secret = decoded.slice(sep + 1).trim();
+  if (email.length < 3 || !secret) return null;
+  return { email, secret };
+}
+
+async function authenticateCaldav(
+  db: D1Database,
+  authHeader: string | undefined,
+  executionCtx: { waitUntil(promise: Promise<unknown>): void },
+): Promise<{ user: CaldavUser | null; rateLimited?: number }> {
+  const creds = decodeBasicHeader(authHeader);
+  if (!creds || !creds.secret.startsWith(CALDAV_PASSWORD_PREFIX)) {
+    return { user: null };
+  }
+  const row = await first<CaldavPasswordRow>(
+    db,
+    `SELECT p.id, p.user_id, p.last_used_at, u.email, u.name, u.role, u.status, u.calendar_enabled, u.caldav_enabled
+       FROM caldav_passwords p
+       JOIN users u ON u.id = p.user_id
+      WHERE p.key_hash = ?`,
+    await sha256Hex(creds.secret),
+  );
+  if (!row || row.status !== 'active' || row.email.trim().toLowerCase() !== creds.email) {
+    return { user: null };
+  }
+  const wait = allowRequest(row.user_id);
+  if (wait !== null) return { user: null, rateLimited: wait };
+
+  const lastMs = row.last_used_at ? Date.parse(row.last_used_at) : 0;
+  const now = Date.now();
+  if (!lastMs || Number.isNaN(lastMs) || now - lastMs > MINUTE) {
+    executionCtx.waitUntil(
+      db.prepare('UPDATE caldav_passwords SET last_used_at = ? WHERE id = ?').bind(new Date(now).toISOString(), row.id).run().catch(() => undefined),
+    );
+  }
+  return {
+    user: {
+      userId: row.user_id,
+      email: row.email,
+      name: row.name,
+      role: row.role,
+      calendarEnabled: row.calendar_enabled === 1,
+      caldavEnabled: row.caldav_enabled === 1,
+    },
+  };
 }
 
 function parseExdates(raw: string | null | undefined): number[] {
@@ -99,11 +191,11 @@ function matchEtagHeader(header: string | undefined, etag: string): boolean {
 }
 
 function principalHrefOf(email: string): string {
-  return `/caldav/principals/${encodeURIComponent(email)}/`;
+  return `${CALDAV_BASE}/principals/${encodeURIComponent(email)}/`;
 }
 
 function calendarHomeHrefOf(email: string): string {
-  return `/caldav/calendars/${encodeURIComponent(email)}/`;
+  return `${CALDAV_BASE}/calendars/${encodeURIComponent(email)}/`;
 }
 
 function safeDecode(v: string): string {
@@ -148,84 +240,77 @@ function groupRowsByUid(rows: EventRow[]): Map<string, EventRow[]> {
   return map;
 }
 
-// Well-known discovery redirect.
-caldav.on([...CALDAV_METHODS], '/.well-known/caldav', () => {
-  return new Response(null, {
+// Well-known discovery redirect to /api/v1/caldav/.
+const wellKnownRedirect = () =>
+  new Response(null, {
     status: 301,
     headers: {
       ...DAV_HEADERS,
-      Location: '/caldav/',
+      Location: `${CALDAV_BASE}/`,
     },
   });
-});
-caldav.on([...CALDAV_METHODS], '/.well-known/caldav/', () => {
-  return new Response(null, {
-    status: 301,
-    headers: {
-      ...DAV_HEADERS,
-      Location: '/caldav/',
-    },
-  });
-});
+caldav.on([...CALDAV_METHODS], '/.well-known/caldav', wellKnownRedirect);
+caldav.on([...CALDAV_METHODS], '/.well-known/caldav/', wellKnownRedirect);
 
-// Global setup / kill-switch gate + Basic Auth middleware for all /caldav routes.
-caldav.use('/caldav', async (c, next) => {
-  if (!(await isSetupComplete(c.env.DB))) return c.text('Finish setup first.\n', 409);
+// Global setup / kill-switch gate + Basic Auth middleware for all /api/v1/caldav routes.
+const caldavGuard: MiddlewareHandler<CaldavEnv> = async (c, next) => {
+  if (!(await isSetupComplete(c.env.DB))) return new Response('Finish setup first.\n', { status: 409, headers: DAV_HEADERS });
   const settings = await loadSettings(c.env.DB);
-  if (settings.calendarGlobalEnabled !== 1) return c.text('Calendar is disabled.\n', 404);
+  if (settings.calendarGlobalEnabled !== 1) return new Response('Calendar is disabled.\n', { status: 404, headers: DAV_HEADERS });
 
   if (c.req.method === 'OPTIONS') {
     const authHeader = c.req.header('authorization');
     if (authHeader) {
-      const authUser = await verifyCaldavBasicAuth(c.env.DB, authHeader, c.executionCtx, clientIp(c));
-      if (!authUser) return unauthorizedResponse();
-      if (!authUser.calendarEnabled) return c.text('Enable Calendar first.\n', 403);
+      const { user, rateLimited } = await authenticateCaldav(c.env.DB, authHeader, c.executionCtx);
+      if (rateLimited !== undefined) {
+        return new Response('Too many requests.\n', {
+          status: 429,
+          headers: { ...DAV_HEADERS, 'Retry-After': String(rateLimited) },
+        });
+      }
+      if (!user) return unauthorizedResponse();
+      if (!user.calendarEnabled || !user.caldavEnabled) {
+        return new Response('CalDAV is disabled for this account.\n', { status: 403, headers: DAV_HEADERS });
+      }
     }
     return new Response(null, { status: 204, headers: DAV_HEADERS });
   }
 
-  const authUser = await verifyCaldavBasicAuth(c.env.DB, c.req.header('authorization'), c.executionCtx, clientIp(c));
-  if (!authUser) return unauthorizedResponse();
-  if (!authUser.calendarEnabled) return c.text('Enable Calendar in OpenInbox settings first.\n', 403);
-  c.set('caldavUser', authUser);
-  return next();
-});
-caldav.use('/caldav/*', async (c, next) => {
-  if (!(await isSetupComplete(c.env.DB))) return c.text('Finish setup first.\n', 409);
-  const settings = await loadSettings(c.env.DB);
-  if (settings.calendarGlobalEnabled !== 1) return c.text('Calendar is disabled.\n', 404);
-
-  if (c.req.method === 'OPTIONS') {
-    const authHeader = c.req.header('authorization');
-    if (authHeader) {
-      const authUser = await verifyCaldavBasicAuth(c.env.DB, authHeader, c.executionCtx, clientIp(c));
-      if (!authUser) return unauthorizedResponse();
-      if (!authUser.calendarEnabled) return c.text('Enable Calendar first.\n', 403);
-    }
-    return new Response(null, { status: 204, headers: DAV_HEADERS });
+  const { user, rateLimited } = await authenticateCaldav(c.env.DB, c.req.header('authorization'), c.executionCtx);
+  if (rateLimited !== undefined) {
+    return new Response(`Too many requests (limit ${API_PER_USER.max}/min).\n`, {
+      status: 429,
+      headers: { ...DAV_HEADERS, 'Retry-After': String(rateLimited) },
+    });
   }
-
-  const authUser = await verifyCaldavBasicAuth(c.env.DB, c.req.header('authorization'), c.executionCtx, clientIp(c));
-  if (!authUser) return unauthorizedResponse();
-  if (!authUser.calendarEnabled) return c.text('Enable Calendar in OpenInbox settings first.\n', 403);
-  c.set('caldavUser', authUser);
+  if (!user) return unauthorizedResponse();
+  if (!user.calendarEnabled) {
+    return new Response('Enable Calendar in OpenInbox settings first.\n', { status: 403, headers: DAV_HEADERS });
+  }
+  if (!user.caldavEnabled) {
+    return new Response('Enable CalDAV sync in Calendar settings first.\n', { status: 403, headers: DAV_HEADERS });
+  }
+  c.set('caldavUser', user);
   return next();
-});
+};
 
-// 1. Root service & principal discovery: /caldav and /caldav/
+caldav.use(CALDAV_BASE, caldavGuard);
+caldav.use(`${CALDAV_BASE}/*`, caldavGuard);
+
+// 1. Root service & principal discovery: /api/v1/caldav and /api/v1/caldav/
 const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: string } }) => {
   const user = c.get('caldavUser');
   if (c.req.method === 'GET' || c.req.method === 'HEAD') {
-    return new Response('OpenInbox CalDAV endpoint\n', {
+    return new Response(c.req.method === 'HEAD' ? null : 'OpenInbox CalDAV endpoint\n', {
       status: 200,
       headers: { ...DAV_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' },
     });
   }
-  if (c.req.method === 'PROPFIND') {
+  if (c.req.method === 'PROPFIND' || c.req.method === 'REPORT') {
     return xmlResponse(
       multistatusXml([
         principalResponseXml({
-          href: '/caldav/',
+          href: `${CALDAV_BASE}/`,
           principalHref: principalHrefOf(user.email),
           calendarHomeHref: calendarHomeHrefOf(user.email),
           displayName: user.name || user.email,
@@ -237,17 +322,29 @@ const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: st
   return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
 };
 
-caldav.on([...CALDAV_METHODS], '/caldav', handleRoot);
-caldav.on([...CALDAV_METHODS], '/caldav/', handleRoot);
+caldav.on([...CALDAV_METHODS], CALDAV_BASE, handleRoot);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/`, handleRoot);
 
-// 2. Principal URL: /caldav/principals/:email/
+// 2. Principal collection root: /api/v1/caldav/principals/
+const handlePrincipalsRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: string } }) => {
+  const user = c.get('caldavUser');
+  if (c.req.method === 'PROPFIND' || c.req.method === 'REPORT') {
+    return xmlResponse(multistatusXml([principalCollectionResponseXml(principalHrefOf(user.email))]));
+  }
+  return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
+};
+
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/principals`, handlePrincipalsRoot);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/principals/`, handlePrincipalsRoot);
+
+// 3. Principal URL: /api/v1/caldav/principals/:email/
 const handlePrincipal = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: string; param: (k: string) => string } }) => {
   const user = c.get('caldavUser');
   const paramEmail = safeDecode(c.req.param('email')).trim().toLowerCase();
   if (paramEmail !== user.email.trim().toLowerCase()) {
     return new Response('Forbidden\n', { status: 403, headers: DAV_HEADERS });
   }
-  if (c.req.method === 'PROPFIND') {
+  if (c.req.method === 'PROPFIND' || c.req.method === 'REPORT') {
     const pHref = principalHrefOf(user.email);
     return xmlResponse(
       multistatusXml([
@@ -264,10 +361,10 @@ const handlePrincipal = (c: { get: (k: 'caldavUser') => CaldavUser; req: { metho
   return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
 };
 
-caldav.on([...CALDAV_METHODS], '/caldav/principals/:email', handlePrincipal);
-caldav.on([...CALDAV_METHODS], '/caldav/principals/:email/', handlePrincipal);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/principals/:email`, handlePrincipal);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/principals/:email/`, handlePrincipal);
 
-// 3. Calendar home collection: /caldav/calendars/:email/
+// 4. Calendar home collection: /api/v1/caldav/calendars/:email/
 interface CalListRow {
   id: number;
   name: string;
@@ -291,35 +388,46 @@ const handleCalendarHome = async (c: {
   if (paramEmail !== user.email.trim().toLowerCase()) {
     return new Response('Forbidden\n', { status: 403, headers: DAV_HEADERS });
   }
+  const homeHref = calendarHomeHrefOf(user.email);
+  if (c.req.method === 'PROPPATCH') {
+    return xmlResponse(proppatchAckXml(homeHref));
+  }
   if (c.req.method !== 'PROPFIND') {
     return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
   }
   const depth = (c.req.header('depth') ?? '1').trim();
-  const homeHref = calendarHomeHrefOf(user.email);
+  const pHref = principalHrefOf(user.email);
+  const rows = await all<CalListRow>(
+    c.env.DB,
+    `SELECT c.id, c.name, c.description, c.color, c.owner_user_id, c.updated_at,
+            s.permission AS share_permission, s.color_override AS share_color,
+            (SELECT COUNT(*) FROM calendar_events e WHERE e.calendar_id = c.id) AS event_count,
+            (SELECT COALESCE(MAX(e.updated_at), 0) FROM calendar_events e WHERE e.calendar_id = c.id) AS max_event_updated_at
+     FROM calendars c
+     LEFT JOIN calendar_shares s ON s.calendar_id = c.id AND s.shared_with_user_id = ?
+     WHERE c.owner_user_id = ? OR s.shared_with_user_id = ?
+     ORDER BY (c.owner_user_id = ?) DESC, c.is_default DESC, c.created_at ASC`,
+    user.userId,
+    user.userId,
+    user.userId,
+    user.userId,
+  );
+  let homeMaxUpdated = 0;
+  let homeEventCount = 0;
+  for (const r of rows) {
+    homeEventCount += Number(r.event_count ?? 0);
+    homeMaxUpdated = Math.max(homeMaxUpdated, r.updated_at, Number(r.max_event_updated_at ?? 0));
+  }
   const responses: string[] = [
     calendarHomeResponseXml({
       href: homeHref,
-      principalHref: principalHrefOf(user.email),
+      principalHref: pHref,
       displayName: user.name || user.email,
+      ctag: `home-${rows.length}-${homeEventCount}-${homeMaxUpdated}`,
     }),
   ];
 
   if (depth !== '0') {
-    const rows = await all<CalListRow>(
-      c.env.DB,
-      `SELECT c.id, c.name, c.description, c.color, c.owner_user_id, c.updated_at,
-              s.permission AS share_permission, s.color_override AS share_color,
-              (SELECT COUNT(*) FROM calendar_events e WHERE e.calendar_id = c.id) AS event_count,
-              (SELECT COALESCE(MAX(e.updated_at), 0) FROM calendar_events e WHERE e.calendar_id = c.id) AS max_event_updated_at
-       FROM calendars c
-       LEFT JOIN calendar_shares s ON s.calendar_id = c.id AND s.shared_with_user_id = ?
-       WHERE c.owner_user_id = ? OR s.shared_with_user_id = ?
-       ORDER BY (c.owner_user_id = ?) DESC, c.is_default DESC, c.created_at ASC`,
-      user.userId,
-      user.userId,
-      user.userId,
-      user.userId,
-    );
     for (const r of rows) {
       const isOwner = r.owner_user_id === user.userId;
       const canWrite = isOwner || r.share_permission === 'write';
@@ -327,6 +435,7 @@ const handleCalendarHome = async (c: {
       responses.push(
         calendarCollectionResponseXml({
           href: `${homeHref}${r.id}/`,
+          principalHref: pHref,
           name: r.name,
           description: r.description,
           color,
@@ -340,10 +449,10 @@ const handleCalendarHome = async (c: {
   return xmlResponse(multistatusXml(responses));
 };
 
-caldav.on([...CALDAV_METHODS], '/caldav/calendars/:email', handleCalendarHome);
-caldav.on([...CALDAV_METHODS], '/caldav/calendars/:email/', handleCalendarHome);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/calendars/:email`, handleCalendarHome);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/calendars/:email/`, handleCalendarHome);
 
-// 4. Calendar collection: /caldav/calendars/:email/:calendarId/
+// 5. Calendar collection: /api/v1/caldav/calendars/:email/:calendarId/
 const handleCalendarCollection = async (c: {
   env: AppBindings['Bindings'];
   get: (k: 'caldavUser') => CaldavUser;
@@ -369,8 +478,34 @@ const handleCalendarCollection = async (c: {
   const { calendar: cal, role, shareColor } = access;
   const canWrite = role === 'owner' || role === 'write';
   const color = role === 'owner' ? cal.color : (shareColor || cal.color);
+  const pHref = principalHrefOf(user.email);
   const homeHref = calendarHomeHrefOf(user.email);
   const calHref = `${homeHref}${cal.id}/`;
+
+  if (c.req.method === 'PROPPATCH') {
+    const reqXml = await c.req.text().catch(() => '');
+    const updates = extractProppatchUpdates(reqXml);
+    if (role === 'owner' && (updates.displayName || updates.color)) {
+      await run(
+        c.env.DB,
+        'UPDATE calendars SET name = COALESCE(?, name), color = COALESCE(?, color), updated_at = ? WHERE id = ? AND owner_user_id = ?',
+        updates.displayName ?? null,
+        updates.color ?? null,
+        Date.now(),
+        cal.id,
+        user.userId,
+      );
+    } else if (role !== 'owner' && updates.color) {
+      await run(
+        c.env.DB,
+        'UPDATE calendar_shares SET color_override = ? WHERE calendar_id = ? AND shared_with_user_id = ?',
+        updates.color,
+        cal.id,
+        user.userId,
+      );
+    }
+    return xmlResponse(proppatchAckXml(calHref));
+  }
 
   if (c.req.method === 'PROPFIND') {
     const depth = (c.req.header('depth') ?? '1').trim();
@@ -385,6 +520,7 @@ const handleCalendarCollection = async (c: {
     const responses: string[] = [
       calendarCollectionResponseXml({
         href: calHref,
+        principalHref: pHref,
         name: cal.name,
         description: cal.description,
         color,
@@ -461,16 +597,20 @@ const handleCalendarCollection = async (c: {
       return xmlResponse(multistatusXml(responses));
     }
 
-    // Default / calendar-query
+    let maxUpdated = 0;
+    for (const r of rows) if (r.updated_at > maxUpdated) maxUpdated = r.updated_at;
+    const ctag = `cal-${cal.id}-${cal.updated_at}-${rows.length}-${maxUpdated}`;
+
+    // calendar-query or sync-collection
     for (const [uid, group] of byUid) {
-      if (parsed.timeRange && !eventGroupOverlapsRange(group, parsed.timeRange.startMs, parsed.timeRange.endMs)) {
+      if (parsed.kind === 'query' && parsed.timeRange && !eventGroupOverlapsRange(group, parsed.timeRange.startMs, parsed.timeRange.endMs)) {
         continue;
       }
       responses.push(
         eventItemResponseXml({
           href: `${calHref}${encodeURIComponent(uid)}.ics`,
           etag: eventEtag(cal.id, group),
-          ...(parsed.wantsCalendarData
+          ...(parsed.wantsCalendarData && parsed.kind !== 'sync'
             ? {
                 calendarData: serializeIcsCalendar({
                   name: cal.name,
@@ -482,17 +622,18 @@ const handleCalendarCollection = async (c: {
         }),
       );
     }
-    return xmlResponse(multistatusXml(responses));
+    const extra = parsed.kind === 'sync' ? [`<d:sync-token>${syncTokenUri(ctag)}</d:sync-token>`] : [];
+    return xmlResponse(multistatusXml(responses, extra));
   }
 
   return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
 };
 
-caldav.on([...CALDAV_METHODS], '/caldav/calendars/:email/:calendarId', handleCalendarCollection);
-caldav.on([...CALDAV_METHODS], '/caldav/calendars/:email/:calendarId/', handleCalendarCollection);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/calendars/:email/:calendarId`, handleCalendarCollection);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/calendars/:email/:calendarId/`, handleCalendarCollection);
 
-// 5. Individual event resource: /caldav/calendars/:email/:calendarId/:resource (.ics)
-caldav.on([...CALDAV_METHODS], '/caldav/calendars/:email/:calendarId/:resource', async (c) => {
+// 6. Individual event resource: /api/v1/caldav/calendars/:email/:calendarId/:resource (.ics)
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/calendars/:email/:calendarId/:resource`, async (c) => {
   const user = c.get('caldavUser');
   const paramEmail = safeDecode(c.req.param('email')).trim().toLowerCase();
   if (paramEmail !== user.email.trim().toLowerCase()) {

@@ -157,15 +157,15 @@ apiApp.route('/calendar', calendar);
 apiApp.route('/', mail);
 apiApp.route('/', compose);
 
-// Dispatch /.well-known/caldav and /caldav/* directly (exempt from browser cookies and CSRF).
+// Dispatch /.well-known/caldav and /api/v1/caldav/* directly (exempt from cookies, CSRF, and Inbox API Bearer middleware).
 export const app = {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const pathname = new URL(req.url).pathname;
     if (
       pathname === '/.well-known/caldav' ||
       pathname === '/.well-known/caldav/' ||
-      pathname === '/caldav' ||
-      pathname.startsWith('/caldav/')
+      pathname === '/api/v1/caldav' ||
+      pathname.startsWith('/api/v1/caldav/')
     ) {
       await migrated(env);
       const res = await caldav.fetch(req, env, ctx);

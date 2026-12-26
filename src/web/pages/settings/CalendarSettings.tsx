@@ -1,16 +1,17 @@
 import { useMemo, useRef, useState } from 'react';
-import { Link, Navigate } from 'react-router';
-import { useQueryClient } from '@tanstack/react-query';
-import { Calendar, Download, FileUp, KeyRound, RefreshCw, Trash, Upload } from 'lucide-react';
+import { Navigate } from 'react-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Calendar, Download, FileUp, Plus, RefreshCw, Trash, Upload } from 'lucide-react';
 import { parseIcsCalendar, type ParsedIcsCalendar } from '../../../shared/ics';
-import { errorText, patch, post } from '../../lib/api';
+import { del, errorText, get, patch, post } from '../../lib/api';
+import { timeAgo } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
 import { useRefreshSession, useSession, useUser } from '../../lib/session';
 import { cn, downloadBlob } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
-import { Field, Input, SegmentedControl, Select } from '../../components/ui/form';
+import { Field, Input, PasswordInput, SegmentedControl, Select, Switch } from '../../components/ui/form';
 import { Alert, Card, CardHeader, CopyButton, PageHeader, PageSpinner } from '../../components/ui/misc';
-import { ConfirmDialog, useToast } from '../../components/ui/overlay';
+import { ConfirmDialog, Dialog, useToast } from '../../components/ui/overlay';
 import { useCalendars, useImportIcs } from '../calendar/data';
 import { formatTimeRange, type TimeFormat } from '../calendar/date-utils';
 import { normalizeHexColor } from '../calendar/types';
@@ -121,43 +122,7 @@ function CalendarGeneralSection() {
             </div>
           </Card>
 
-          <Card>
-            <CardHeader
-              icon={<RefreshCw />}
-              title="CalDAV sync"
-              description="Sync your OpenInbox calendars with Apple Calendar (macOS/iOS), Thunderbird, DAVx⁵, and other CalDAV clients."
-            />
-            <div className="space-y-4 p-5">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Server URL">
-                  <div className="flex items-center gap-2">
-                    <Input readOnly value={`${window.location.origin}/caldav/`} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
-                    <CopyButton text={`${window.location.origin}/caldav/`} label="Copy" className="h-9 shrink-0 border border-border bg-surface" />
-                  </div>
-                </Field>
-                <Field label="Username (email)">
-                  <div className="flex items-center gap-2">
-                    <Input readOnly value={user?.email ?? ''} onFocus={(e) => e.currentTarget.select()} className="text-xs" />
-                    <CopyButton text={user?.email ?? ''} label="Copy" className="h-9 shrink-0 border border-border bg-surface" />
-                  </div>
-                </Field>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-2/60 px-3.5 py-2.5 text-[12.5px]">
-                <div className="flex items-center gap-2 text-muted">
-                  <KeyRound className="h-4 w-4 shrink-0 text-faint" />
-                  <span>
-                    <strong className="font-medium text-fg">Password:</strong> use an API key created in <strong className="font-medium text-fg">Account → API keys</strong>.
-                  </span>
-                </div>
-                <Link to="/settings/api-keys" className="text-xs font-medium text-primary-text hover:underline">
-                  Manage API keys →
-                </Link>
-              </div>
-              <p className="text-xs leading-relaxed text-muted">
-                <strong className="font-medium text-fg">Apple Calendar / iOS:</strong> Add Account → Other → Add CalDAV Account → Manual (or Advanced), then enter the Server URL above, your email as Username, and an OpenInbox API key as Password.
-              </p>
-            </div>
-          </Card>
+          <CaldavSyncCard email={user?.email ?? ''} caldavEnabled={user?.caldavEnabled === true} />
 
           <Card>
             <CardHeader
@@ -200,6 +165,219 @@ function CalendarGeneralSection() {
         </>
       )}
     </div>
+  );
+}
+
+interface CaldavPasswordRow {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+function CaldavSyncCard({ email, caldavEnabled }: { email: string; caldavEnabled: boolean }) {
+  const refresh = useRefreshSession();
+  const { run, busy } = useAction();
+  const [creating, setCreating] = useState(false);
+  const [revoking, setRevoking] = useState<CaldavPasswordRow | null>(null);
+
+  const passwords = useQuery({
+    queryKey: ['calendar', 'caldav-passwords'],
+    queryFn: () => get<{ passwords: CaldavPasswordRow[] }>('/calendar/caldav/passwords'),
+    enabled: caldavEnabled,
+  });
+
+  const serverUrl = `${window.location.origin}/api/v1/caldav/`;
+
+  return (
+    <Card>
+      <CardHeader
+        icon={<RefreshCw />}
+        title="CalDAV sync"
+        description="Sync your OpenInbox calendars with Apple Calendar (macOS/iOS), Thunderbird, DAVx⁵, and other CalDAV clients using dedicated app passwords."
+        action={
+          <Switch
+            checked={caldavEnabled}
+            disabled={busy === 'caldav-toggle'}
+            label="Enable CalDAV sync"
+            onChange={(next) =>
+              run(
+                'caldav-toggle',
+                async () => {
+                  await patch('/calendar/caldav', { enabled: next });
+                  await refresh();
+                },
+                next ? 'CalDAV sync enabled' : 'CalDAV sync disabled',
+              )
+            }
+          />
+        }
+      />
+
+      {!caldavEnabled ? (
+        <div className="px-5 py-4 text-[13px] text-muted">
+          CalDAV sync is turned off. Turn it on to get your server URL and generate dedicated app passwords for your devices.
+        </div>
+      ) : (
+        <div className="space-y-5 p-5">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Server URL">
+              <div className="flex items-center gap-2">
+                <Input readOnly value={serverUrl} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
+                <CopyButton text={serverUrl} label="Copy" className="h-9 shrink-0 border border-border bg-surface" />
+              </div>
+            </Field>
+            <Field label="Username (email)">
+              <div className="flex items-center gap-2">
+                <Input readOnly value={email} onFocus={(e) => e.currentTarget.select()} className="text-xs" />
+                <CopyButton text={email} label="Copy" className="h-9 shrink-0 border border-border bg-surface" />
+              </div>
+            </Field>
+          </div>
+
+          <p className="text-xs leading-relaxed text-muted">
+            <strong className="font-medium text-fg">Apple Calendar / iOS:</strong> Add Account → Other → Add CalDAV Account → Manual (or Advanced), then enter the Server URL above, your email as Username, and a generated app password below as Password.
+          </p>
+
+          <div className="space-y-3 border-t border-border pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[13px] font-semibold text-fg">App passwords</div>
+                <div className="text-xs text-muted">Separate from mail API keys and revocable anytime.</div>
+              </div>
+              <Button size="sm" variant="primary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>
+                Generate password
+              </Button>
+            </div>
+
+            {passwords.data && passwords.data.passwords.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-border bg-surface-2/40 px-4 py-4 text-center text-xs text-muted">
+                No CalDAV app passwords yet. Generate one for each device or calendar app.
+              </div>
+            ) : (
+              <div className="divide-y divide-border rounded-lg border border-border bg-surface">
+                {passwords.data?.passwords.map((p) => (
+                  <div key={p.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-fg">
+                        <span>{p.name}</span>
+                        <span className="font-mono text-xs font-normal text-muted">{p.keyPrefix}…</span>
+                      </div>
+                      <div className="text-xs text-muted">
+                        {p.lastUsedAt ? `used ${timeAgo(Date.parse(p.lastUsedAt))}` : 'never used'} · created {timeAgo(Date.parse(p.createdAt))}
+                      </div>
+                    </div>
+                    <Button size="xs" variant="ghost" icon={<Trash className="h-3.5 w-3.5" />} onClick={() => setRevoking(p)}>
+                      Revoke
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {creating && (
+        <CreateCaldavPasswordModal
+          onClose={() => setCreating(false)}
+          onCreated={() => {
+            passwords.refetch();
+          }}
+        />
+      )}
+
+      <ConfirmDialog
+        open={!!revoking}
+        onClose={() => setRevoking(null)}
+        title={`Revoke “${revoking?.name}”?`}
+        confirmLabel="Revoke password"
+        danger
+        loading={busy === 'revoke-caldav'}
+        onConfirm={() =>
+          run(
+            'revoke-caldav',
+            async () => {
+              await del(`/calendar/caldav/passwords/${revoking!.id}`);
+              setRevoking(null);
+              await passwords.refetch();
+            },
+            'App password revoked',
+          )
+        }
+      >
+        Any calendar app using this password will immediately stop syncing.
+      </ConfirmDialog>
+    </Card>
+  );
+}
+
+function CreateCaldavPasswordModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const [name, setName] = useState('');
+  const [accountPassword, setAccountPassword] = useState('');
+  const [created, setCreated] = useState<string | null>(null);
+  const { run, busy } = useAction();
+
+  if (created) {
+    return (
+      <Dialog
+        open
+        onClose={onClose}
+        title="Copy your CalDAV app password"
+        description="It won't be shown again. Paste it into your calendar app's Password field."
+        footer={
+          <Button variant="primary" onClick={onClose}>
+            Done
+          </Button>
+        }
+      >
+        <div className="flex items-center gap-2 rounded-lg border border-border bg-surface-2 p-3">
+          <span className="min-w-0 flex-1 font-mono text-[13px] break-all text-fg">{created}</span>
+          <CopyButton text={created} />
+        </div>
+      </Dialog>
+    );
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Generate CalDAV password"
+      description="Create a dedicated password for connecting a calendar client via CalDAV."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            loading={busy === 'create-caldav'}
+            disabled={!name.trim() || !accountPassword}
+            onClick={() =>
+              run('create-caldav', async () => {
+                const res = await post<{ password: string }>('/calendar/caldav/passwords', {
+                  name: name.trim(),
+                  password: accountPassword,
+                });
+                setCreated(res.password);
+                onCreated();
+              })
+            }
+          >
+            Generate password
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <Field label="Name" hint="Which device or app will use this password.">
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. iPhone Calendar, MacBook" autoFocus maxLength={60} />
+        </Field>
+        <Field label="Your password" hint="Confirm your account password to create a CalDAV app password.">
+          <PasswordInput value={accountPassword} onChange={(e) => setAccountPassword(e.target.value)} autoComplete="current-password" />
+        </Field>
+      </div>
+    </Dialog>
   );
 }
 

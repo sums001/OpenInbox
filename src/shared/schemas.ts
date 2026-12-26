@@ -445,4 +445,13 @@ export const calendarImportIcsSchema = z.object({
   ics: z.string().min(15, 'File is too short to be a valid .ics calendar.').max(2_100_000, '.ics file exceeds the 2 MB limit.'),
 });
 
+export const caldavToggleSchema = z.object({
+  enabled: z.boolean(),
+});
+
+export const caldavPasswordCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Name this app password, e.g. iPhone Calendar.').max(60),
+  password: z.string().min(1, 'Enter your account password.').max(256),
+});
+
 
