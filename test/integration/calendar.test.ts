@@ -654,18 +654,26 @@ describe('Calendar API & cross-domain sharing', () => {
     });
     const bobPw = bobCreated.password as string;
 
-    // .well-known redirects to /api/v1/caldav/; old /caldav/ returns 404.
-    const wk = await w.anon.request('GET', '/.well-known/caldav');
-    expect(wk.status).toBe(301);
-    expect(wk.headers.get('location')).toBe('/api/v1/caldav/');
+    // .well-known returns 308 Permanent Redirect to /api/v1/caldav/; old /caldav/ returns 404.
+    for (const method of ['GET', 'PROPFIND'] as const) {
+      const wk = await w.anon.request(method, '/.well-known/caldav');
+      expect(wk.status).toBe(308);
+      expect(wk.headers.get('location')).toBe('/api/v1/caldav/');
+    }
     expect((await w.anon.request('PROPFIND', '/caldav/')).status).toBe(404);
 
-    // OPTIONS returns DAV capabilities both with and without trailing slash.
-    for (const p of ['/api/v1/caldav', '/api/v1/caldav/']) {
+    // Unauthenticated OPTIONS returns 200 with DAV capabilities on /.well-known/caldav, /, and /api/v1/caldav.
+    for (const p of ['/.well-known/caldav', '/', '/api/v1/caldav', '/api/v1/caldav/']) {
       const opts = await w.anon.request('OPTIONS', p);
-      expect(opts.status).toBe(204);
+      expect(opts.status).toBe(200);
       expect(opts.headers.get('dav')).toContain('calendar-access');
+      expect(opts.headers.get('allow')).toContain('PROPFIND');
     }
+
+    // Unauthenticated PROPFIND / returns 401 with WWW-Authenticate.
+    const rootUnauth = await w.anon.request('PROPFIND', '/');
+    expect(rootUnauth.status).toBe(401);
+    expect(rootUnauth.headers.get('www-authenticate')).toBe('Basic realm="OpenInbox CalDAV"');
 
     // Valid app password while CalDAV toggle is OFF -> 403.
     expect((await w.anon.request('PROPFIND', '/api/v1/caldav/', undefined, basic('admin@example.com', adminPw))).status).toBe(403);
@@ -674,6 +682,15 @@ describe('Calendar API & cross-domain sharing', () => {
     await w.admin.patch('/api/calendar/caldav', { enabled: true });
     await w.bob.patch('/api/calendar/caldav', { enabled: true });
     expect((await w.admin.get('/api/auth/session')).user.caldavEnabled).toBe(true);
+
+    // Authenticated PROPFIND / returns 207 pointing to /api/v1/caldav principal & home.
+    const rootDisc = await w.anon.request('PROPFIND', '/', undefined, { ...basic('admin@example.com', adminPw), Depth: '0' });
+    expect(rootDisc.status).toBe(207);
+    expect(rootDisc.headers.get('dav')).toContain('calendar-access');
+    const rootDiscXml = await rootDisc.text();
+    expect(rootDiscXml).toContain('<d:href>/</d:href>');
+    expect(rootDiscXml).toContain('/api/v1/caldav/principals/admin%40example.com/');
+    expect(rootDiscXml).toContain('/api/v1/caldav/calendars/admin%40example.com/');
 
     // GET /api/v1/caldav returns 401 without auth, 200 with valid auth.
     expect((await w.anon.request('GET', '/api/v1/caldav')).status).toBe(401);

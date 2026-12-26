@@ -236,9 +236,14 @@ function CaldavSyncCard({ email, caldavEnabled }: { email: string; caldavEnabled
             </Field>
           </div>
 
-          <p className="text-xs leading-relaxed text-muted">
-            <strong className="font-medium text-fg">Apple Calendar / iOS:</strong> Add Account → Other → Add CalDAV Account → Manual (or Advanced), then enter the Server URL above, your email as Username, and a generated app password below as Password.
-          </p>
+          <div className="space-y-1 text-xs leading-relaxed text-muted">
+            <p>
+              <strong className="font-medium text-fg">macOS Calendar:</strong> Add Account → Other → CalDAV → select <strong className="font-medium text-fg">Advanced</strong> (not Manual) when specifying a custom path or local port — <strong className="font-medium text-fg">Server Address:</strong> host only (e.g. <code className="font-mono text-[11.5px] text-fg">{window.location.hostname}</code>), <strong className="font-medium text-fg">Server Path:</strong> <code className="font-mono text-[11.5px] text-fg">/api/v1/caldav/</code>, <strong className="font-medium text-fg">Port:</strong> <code className="font-mono text-[11.5px] text-fg">{window.location.port || (window.location.protocol === 'https:' ? '443' : '80')}</code>.
+            </p>
+            <p>
+              <strong className="font-medium text-fg">iOS Calendar:</strong> Settings → Apps → Calendar → Calendar Accounts → Add Account → Other → Add CalDAV Account — Server can be the bare hostname (uses <code className="font-mono text-[11.5px] text-fg">/.well-known/caldav</code>) or the full Server URL above.
+            </p>
+          </div>
 
           <div className="space-y-3 border-t border-border pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

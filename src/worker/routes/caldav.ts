@@ -241,18 +241,26 @@ function groupRowsByUid(rows: EventRow[]): Map<string, EventRow[]> {
 }
 
 // Well-known discovery redirect to /api/v1/caldav/.
-const wellKnownRedirect = () =>
-  new Response(null, {
-    status: 301,
+// Use 308 Permanent Redirect so Apple Calendar preserves PROPFIND/REPORT instead of downgrading to GET.
+const wellKnownHandler = async (c: { env: AppBindings['Bindings']; req: { method: string } }) => {
+  if (!(await isSetupComplete(c.env.DB))) return new Response('Finish setup first.\n', { status: 409, headers: DAV_HEADERS });
+  const settings = await loadSettings(c.env.DB);
+  if (settings.calendarGlobalEnabled !== 1) return new Response('Calendar is disabled.\n', { status: 404, headers: DAV_HEADERS });
+  if (c.req.method === 'OPTIONS') {
+    return new Response(null, { status: 200, headers: DAV_HEADERS });
+  }
+  return new Response(null, {
+    status: 308,
     headers: {
       ...DAV_HEADERS,
       Location: `${CALDAV_BASE}/`,
     },
   });
-caldav.on([...CALDAV_METHODS], '/.well-known/caldav', wellKnownRedirect);
-caldav.on([...CALDAV_METHODS], '/.well-known/caldav/', wellKnownRedirect);
+};
+caldav.on([...CALDAV_METHODS], '/.well-known/caldav', wellKnownHandler);
+caldav.on([...CALDAV_METHODS], '/.well-known/caldav/', wellKnownHandler);
 
-// Global setup / kill-switch gate + Basic Auth middleware for all /api/v1/caldav routes.
+// Global setup / kill-switch gate + Basic Auth middleware for / (CalDAV probes) and /api/v1/caldav routes.
 const caldavGuard: MiddlewareHandler<CaldavEnv> = async (c, next) => {
   if (!(await isSetupComplete(c.env.DB))) return new Response('Finish setup first.\n', { status: 409, headers: DAV_HEADERS });
   const settings = await loadSettings(c.env.DB);
@@ -273,7 +281,7 @@ const caldavGuard: MiddlewareHandler<CaldavEnv> = async (c, next) => {
         return new Response('CalDAV is disabled for this account.\n', { status: 403, headers: DAV_HEADERS });
       }
     }
-    return new Response(null, { status: 204, headers: DAV_HEADERS });
+    return new Response(null, { status: 200, headers: DAV_HEADERS });
   }
 
   const { user, rateLimited } = await authenticateCaldav(c.env.DB, c.req.header('authorization'), c.executionCtx);
@@ -294,12 +302,18 @@ const caldavGuard: MiddlewareHandler<CaldavEnv> = async (c, next) => {
   return next();
 };
 
-caldav.use(CALDAV_BASE, caldavGuard);
-caldav.use(`${CALDAV_BASE}/*`, caldavGuard);
+caldav.use('*', async (c, next) => {
+  const p = new URL(c.req.url).pathname;
+  if (p === '/' || p === CALDAV_BASE || p.startsWith(`${CALDAV_BASE}/`)) {
+    return caldavGuard(c, next);
+  }
+  return next();
+});
 
-// 1. Root service & principal discovery: /api/v1/caldav and /api/v1/caldav/
-const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: string } }) => {
+// 1. Root service & principal discovery: /, /api/v1/caldav, and /api/v1/caldav/
+const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: string; url: string } }) => {
   const user = c.get('caldavUser');
+  const reqPath = new URL(c.req.url).pathname;
   if (c.req.method === 'GET' || c.req.method === 'HEAD') {
     return new Response(c.req.method === 'HEAD' ? null : 'OpenInbox CalDAV endpoint\n', {
       status: 200,
@@ -310,7 +324,7 @@ const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: st
     return xmlResponse(
       multistatusXml([
         principalResponseXml({
-          href: `${CALDAV_BASE}/`,
+          href: reqPath === '/' ? '/' : `${CALDAV_BASE}/`,
           principalHref: principalHrefOf(user.email),
           calendarHomeHref: calendarHomeHrefOf(user.email),
           displayName: user.name || user.email,
@@ -322,6 +336,7 @@ const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: st
   return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
 };
 
+caldav.on(['OPTIONS', 'PROPFIND', 'REPORT'], '/', handleRoot);
 caldav.on([...CALDAV_METHODS], CALDAV_BASE, handleRoot);
 caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/`, handleRoot);
 
