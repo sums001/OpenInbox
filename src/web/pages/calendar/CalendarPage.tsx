@@ -6,7 +6,7 @@ import { errorText } from '../../lib/api';
 import { Button, IconButton } from '../../components/ui/button';
 import { SegmentedControl, Select } from '../../components/ui/form';
 import { Alert, PageSpinner, Spinner } from '../../components/ui/misc';
-import { ConfirmDialog, useToast } from '../../components/ui/overlay';
+import { ConfirmDialog } from '../../components/ui/overlay';
 import { AgendaView } from './AgendaView';
 import {
   CalendarFormModal,
@@ -35,13 +35,17 @@ import {
   useCalendars,
   useCreateCalendar,
   useCreateEvent,
+  useCreateSubscription,
   useDeleteCalendar,
   useDeleteEvent,
+  useDeleteSubscription,
+  useRefreshSubscription,
   useRemoveCalendarShare,
   useToggleCalendarVisibility,
   useUpdateCalendar,
   useUpdateCalendarShare,
   useUpdateEvent,
+  useUpdateSubscription,
 } from './data';
 import { MonthView } from './MonthView';
 import { TimeGridView } from './TimeGridView';
@@ -63,7 +67,6 @@ function isTyping(e: KeyboardEvent): boolean {
 }
 
 export default function CalendarPage() {
-  const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const [view, setViewState] = useState<CalendarView>(() => {
     const saved = storageGet<string>(VIEW_KEY, 'month');
@@ -102,6 +105,10 @@ export default function CalendarPage() {
   const deleteEvent = useDeleteEvent();
   const updateShare = useUpdateCalendarShare();
   const removeShare = useRemoveCalendarShare();
+  const createSubscription = useCreateSubscription();
+  const updateSubscription = useUpdateSubscription();
+  const refreshSubscription = useRefreshSubscription();
+  const deleteSubscription = useDeleteSubscription();
 
   const calendars = useMemo(() => calendarsQuery.data?.calendars ?? [], [calendarsQuery.data]);
   const subscriptions = useMemo(() => calendarsQuery.data?.subscriptions ?? [], [calendarsQuery.data]);
@@ -253,6 +260,7 @@ export default function CalendarPage() {
           calendars={calendars}
           subscriptions={subscriptions}
           events={events}
+          refreshingSubId={refreshSubscription.isPending ? (refreshSubscription.variables ?? null) : null}
           onNewEvent={() => openNewEvent()}
           onToggleCalendar={(cal) => toggleCalendar.mutate({ id: cal.id, isVisible: !cal.isVisible })}
           onNewCalendar={() => setCalModal({ open: true, calendar: null })}
@@ -262,10 +270,10 @@ export default function CalendarPage() {
           onDeleteCalendar={(cal) => setDeletingCal(cal)}
           onColorSharedCalendar={(cal) => setColoringSharedCal(cal)}
           onLeaveSharedCalendar={(cal) => setLeavingSharedCal(cal)}
-          onToggleSubscription={() => toast.info('External .ics subscriptions arrive in the next update.')}
+          onToggleSubscription={(sub) => updateSubscription.mutate({ id: sub.id, data: { isVisible: !sub.isVisible } })}
           onNewSubscription={() => setSubModal({ open: true, subscription: null })}
           onEditSubscription={(sub) => setSubModal({ open: true, subscription: sub })}
-          onRefreshSubscription={() => toast.info('External .ics feed refresh arrives in the next update.')}
+          onRefreshSubscription={(sub) => refreshSubscription.mutate(sub.id)}
           onDeleteSubscription={(sub) => setDeletingSub(sub)}
           onClose={drawer ? () => setDrawer(false) : undefined}
         />
@@ -515,17 +523,28 @@ export default function CalendarPage() {
       <SubscriptionFormModal
         open={subModal.open}
         subscription={subModal.subscription}
+        saving={createSubscription.isPending || updateSubscription.isPending}
         onClose={() => setSubModal({ open: false, subscription: null })}
-        onSubmit={() => {
-          toast.info('External .ics subscriptions arrive in the next update.');
-          setSubModal({ open: false, subscription: null });
+        onSubmit={(data) => {
+          if (subModal.subscription) {
+            updateSubscription.mutate(
+              { id: subModal.subscription.id, data: { name: data.name, color: data.color } },
+              { onSuccess: () => setSubModal({ open: false, subscription: null }) },
+            );
+          } else {
+            createSubscription.mutate(data, { onSuccess: () => setSubModal({ open: false, subscription: null }) });
+          }
         }}
       />
 
       <ConfirmDialog
         open={!!deletingSub}
         onClose={() => setDeletingSub(null)}
-        onConfirm={() => setDeletingSub(null)}
+        loading={deleteSubscription.isPending}
+        onConfirm={() => {
+          if (!deletingSub) return;
+          deleteSubscription.mutate(deletingSub.id, { onSuccess: () => setDeletingSub(null) });
+        }}
         title={`Unsubscribe from “${deletingSub?.name}”?`}
         confirmLabel="Unsubscribe"
         danger

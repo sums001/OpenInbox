@@ -417,4 +417,21 @@ export const calendarSharePatchSchema = z.object({
   colorOverride: hexColorSchema.nullable().optional(),
 });
 
+export const calendarIcsTokenSchema = z.object({
+  enabled: z.boolean(),
+  regenerate: z.boolean().default(false),
+});
+
+export const calendarSubscriptionCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a subscription name.').max(80),
+  url: z.string().trim().url('Enter a valid .ics URL.').max(2000),
+  color: hexColorSchema.default('#0d9488'),
+});
+
+export const calendarSubscriptionPatchSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a subscription name.').max(80).optional(),
+  color: hexColorSchema.optional(),
+  isVisible: z.boolean().optional(),
+});
+
 

@@ -215,3 +215,79 @@ export function useRemoveCalendarShare() {
     onError: (e) => toast.error(errorText(e)),
   });
 }
+
+export function useUpdateCalendarIcsToken() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ calendarId, enabled, regenerate }: { calendarId: number; enabled: boolean; regenerate?: boolean }) =>
+      post<CalendarRecord>(`/calendar/calendars/${calendarId}/ics`, { enabled, regenerate: !!regenerate }),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      if (vars.regenerate) toast.success('Feed link regenerated — previous link invalidated');
+      else if (vars.enabled) toast.success('Public .ics feed enabled');
+      else toast.success('Public .ics feed disabled');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useCreateSubscription() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (data: { name: string; url: string; color: string }) =>
+      post<CalendarSubscriptionRecord>('/calendar/subscriptions', data),
+    onSuccess: (sub) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      if (sub.lastError) toast.error(`Subscribed, but initial sync failed: ${sub.lastError}`);
+      else toast.success(`Subscribed to ${sub.name}`);
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useUpdateSubscription() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ id, data }: { id: number; data: Partial<{ name: string; color: string; isVisible: boolean }> }) =>
+      patch<CalendarSubscriptionRecord>(`/calendar/subscriptions/${id}`, data),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      if (vars.data.name !== undefined || vars.data.color !== undefined) toast.success('Subscription updated');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useRefreshSubscription() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (id: number) => post<CalendarSubscriptionRecord>(`/calendar/subscriptions/${id}/refresh`, {}),
+    onSuccess: (sub) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      if (sub.lastError) toast.error(`${sub.name}: ${sub.lastError}`);
+      else toast.success(`Refreshed ${sub.name}`);
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
+export function useDeleteSubscription() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (id: number) => del(`/calendar/subscriptions/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.calendars });
+      qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
+      toast.success('Subscription removed');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}

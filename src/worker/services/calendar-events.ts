@@ -5,6 +5,7 @@ import { newId } from '../lib/ids';
 import { expandEventOccurrences, isValidRrule, safeTimeZone } from '../../shared/rrule';
 import { ensureDefaultCalendar } from './calendar-provision';
 import { getCalendarAccess } from './calendars';
+import { listSubscriptionEventsForRange } from './calendar-subscriptions';
 
 const MAX_RANGE_MS = 400 * 86_400_000;
 
@@ -141,6 +142,8 @@ export async function listEventsForRange(
       });
     }
   }
+  const subEvents = await listSubscriptionEventsForRange(db, userId, startMs, endMs);
+  out.push(...subEvents);
   return out.sort((a, b) => a.startAt - b.startAt);
 }
 

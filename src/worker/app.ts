@@ -17,7 +17,7 @@ import { auth } from './routes/auth';
 import { account } from './routes/account';
 import { mail } from './routes/mail';
 import { compose } from './routes/compose';
-import { calendar } from './routes/calendar';
+import { calendar, calendarPublicIcs } from './routes/calendar';
 import { admin } from './routes/admin';
 import { webhooks } from './routes/webhooks';
 import { devices } from './routes/devices';
@@ -109,6 +109,11 @@ app.use('*', async (c, next) => {
     if (!(await isSetupComplete(c.env.DB))) throw new HttpError(409, 'setup_required', 'Finish setup first.');
     return next();
   }
+  // Public read-only .ics calendar feeds authenticate only with their cryptographically random share token.
+  if (path.startsWith('/api/calendar/ics/')) {
+    if (!(await isSetupComplete(c.env.DB))) throw new HttpError(409, 'setup_required', 'Finish setup first.');
+    return next();
+  }
   const s = await loadSession(c);
   c.set('user', s?.user ?? null);
   c.set('session', s?.session ?? null);
@@ -125,6 +130,7 @@ app.route('/devices', devices);
 app.route('/relay', relay);
 app.route('/bimi', bimi);
 app.route('/t', tracking);
+app.route('/calendar/ics', calendarPublicIcs);
 
 app.use('/v1/*', apiKeyAuth);
 // A phone with admin access: the web app's admin API, without the routes marked webOnly.

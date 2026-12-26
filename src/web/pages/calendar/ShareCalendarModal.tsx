@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Share2, Trash2, UserPlus } from 'lucide-react';
+import { Link2, RefreshCw, Share2, Trash2, UserPlus } from 'lucide-react';
 import { Button } from '../../components/ui/button';
-import { Field, Input, Select } from '../../components/ui/form';
-import { Avatar, Spinner } from '../../components/ui/misc';
+import { Field, Input, Select, Switch } from '../../components/ui/form';
+import { Avatar, CopyButton, Spinner } from '../../components/ui/misc';
 import { Dialog } from '../../components/ui/overlay';
 import { errorText } from '../../lib/api';
-import { useAddCalendarShare, useCalendarShares, useRemoveCalendarShare, useUpdateCalendarShare } from './data';
+import { useAddCalendarShare, useCalendarShares, useRemoveCalendarShare, useUpdateCalendarIcsToken, useUpdateCalendarShare } from './data';
 import { normalizeHexColor, type CalendarRecord } from './types';
 
 export function ShareCalendarModal({
@@ -25,6 +25,7 @@ export function ShareCalendarModal({
   const addShare = useAddCalendarShare();
   const updateShare = useUpdateCalendarShare();
   const removeShare = useRemoveCalendarShare();
+  const updateIcs = useUpdateCalendarIcsToken();
 
   useEffect(() => {
     if (open) {
@@ -145,6 +146,57 @@ export function ShareCalendarModal({
               ))}
             </div>
           )}
+        </div>
+
+        {/* Public read-only .ics feed link */}
+        <div className="space-y-3 border-t border-border pt-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Link2 className="mt-0.5 h-4 w-4 shrink-0 text-faint" />
+              <div>
+                <div className="text-[13px] font-semibold text-fg">Public .ics feed link</div>
+                <div className="text-xs text-muted">
+                  Anyone with this link can subscribe (read-only) from Apple Calendar, Google Calendar, or Thunderbird.
+                </div>
+              </div>
+            </div>
+            <Switch
+              checked={calendar.icsShareEnabled}
+              disabled={updateIcs.isPending}
+              label="Enable public .ics feed link"
+              onChange={(enabled) => updateIcs.mutate({ calendarId: calendar.id, enabled })}
+            />
+          </div>
+
+          {calendar.icsShareEnabled && calendar.icsShareToken && (() => {
+            const feedUrl = `${window.location.origin}/api/calendar/ics/${calendar.icsShareToken}.ics`;
+            return (
+              <div className="space-y-2 rounded-lg border border-border bg-surface-2/60 p-3">
+                <div className="flex items-center gap-2">
+                  <Input
+                    readOnly
+                    value={feedUrl}
+                    aria-label="Shareable .ics feed URL"
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="h-8 font-mono text-xs"
+                  />
+                  <CopyButton text={feedUrl} label="Copy Link" className="h-8 shrink-0 border border-border bg-surface" />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11.5px] text-faint">Regenerating immediately invalidates the previous link.</span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon={<RefreshCw className="h-3 w-3" />}
+                    loading={updateIcs.isPending}
+                    onClick={() => updateIcs.mutate({ calendarId: calendar.id, enabled: true, regenerate: true })}
+                  >
+                    Regenerate Link
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </Dialog>

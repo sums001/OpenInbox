@@ -2,19 +2,26 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { currentUser } from '../auth/middleware';
-import { badRequest } from '../lib/errors';
+import { all, first, run } from '../db/db';
+import { randomToken } from '../lib/crypto';
+import { badRequest, forbidden, notFound } from '../lib/errors';
 import { body, intParam } from '../lib/validate';
+import { serializeIcsCalendar } from '../../shared/ics';
 import {
   calendarCreateSchema,
   calendarEventCreateSchema,
   calendarEventPatchSchema,
+  calendarIcsTokenSchema,
   calendarPatchSchema,
   calendarShareCreateSchema,
   calendarSharePatchSchema,
+  calendarSubscriptionCreateSchema,
+  calendarSubscriptionPatchSchema,
 } from '../../shared/schemas';
-import { createCalendar, deleteCalendar, listCalendarsForUser, updateCalendar } from '../services/calendars';
-import { createEvent, deleteEvent, listEventsForRange, updateEvent } from '../services/calendar-events';
+import { createCalendar, deleteCalendar, getCalendarAccess, getCalendarDtoForUser, listCalendarsForUser, updateCalendar } from '../services/calendars';
+import { createEvent, deleteEvent, listEventsForRange, updateEvent, type EventRow } from '../services/calendar-events';
 import { addShare, listShares, removeShare, updateShare } from '../services/calendar-shares';
+import { createSubscription, deleteSubscription, refreshSubscription, updateSubscription } from '../services/calendar-subscriptions';
 
 function parseTimeQuery(raw: string | undefined, name: string): number {
   if (!raw) throw badRequest(`Missing ${name} query parameter.`);
@@ -26,6 +33,49 @@ function parseTimeQuery(raw: string | undefined, name: string): number {
 }
 
 export const calendar = new Hono<AppBindings>();
+
+// Public unauthenticated read-only .ics feed route (mounted before requireUser in app.ts).
+export const calendarPublicIcs = new Hono<AppBindings>();
+
+calendarPublicIcs.get('/:token', async (c) => {
+  const token = c.req.param('token').replace(/\.ics$/i, '');
+  if (!/^[A-Za-z0-9_-]{24,128}$/.test(token)) throw notFound('Calendar feed not found.');
+  const cal = await first<{ id: number; name: string; description: string }>(
+    c.env.DB,
+    'SELECT id, name, description FROM calendars WHERE ics_share_token = ? AND ics_share_enabled = 1 LIMIT 1',
+    token,
+  );
+  if (!cal) throw notFound('Calendar feed not found.');
+  const rows = await all<EventRow>(
+    c.env.DB,
+    'SELECT * FROM calendar_events WHERE calendar_id = ? ORDER BY start_at ASC',
+    cal.id,
+  );
+  const ics = serializeIcsCalendar({
+    name: cal.name,
+    description: cal.description,
+    events: rows.map((r) => ({
+      uid: r.uid,
+      title: r.title,
+      description: r.description,
+      location: r.location,
+      startAt: r.start_at,
+      endAt: r.end_at,
+      allDay: !!r.all_day,
+      timezone: r.timezone,
+      rrule: r.rrule,
+      updatedAt: r.updated_at,
+    })),
+  });
+  return new Response(ics, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': 'inline; filename="calendar.ics"',
+      'Cache-Control': 'private, no-cache',
+    },
+  });
+});
 
 calendar.get('/calendars', async (c) => {
   const user = currentUser(c);
@@ -95,6 +145,51 @@ calendar.delete('/calendars/:id/shares/:shareId', async (c) => {
   const id = intParam(c, 'id');
   const shareId = intParam(c, 'shareId');
   await removeShare(c.env.DB, user.id, id, shareId);
+  return c.json({ ok: true });
+});
+
+calendar.post('/calendars/:id/ics', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const input = await body(c, calendarIcsTokenSchema);
+  const { calendar: row, role } = await getCalendarAccess(c.env.DB, user.id, id);
+  if (role !== 'owner') throw forbidden('Only the calendar owner can manage the .ics feed link.');
+  const token = input.regenerate || (input.enabled && !row.ics_share_token) ? randomToken(32) : row.ics_share_token;
+  await run(
+    c.env.DB,
+    'UPDATE calendars SET ics_share_enabled = ?, ics_share_token = ?, updated_at = ? WHERE id = ? AND owner_user_id = ?',
+    input.enabled ? 1 : 0,
+    token,
+    Date.now(),
+    id,
+    user.id,
+  );
+  return c.json(await getCalendarDtoForUser(c.env.DB, user.id, id));
+});
+
+calendar.post('/subscriptions', async (c) => {
+  const user = currentUser(c);
+  const input = await body(c, calendarSubscriptionCreateSchema);
+  return c.json(await createSubscription(c.env.DB, user.id, input), 201);
+});
+
+calendar.patch('/subscriptions/:id', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const patch = await body(c, calendarSubscriptionPatchSchema);
+  return c.json(await updateSubscription(c.env.DB, user.id, id, patch));
+});
+
+calendar.post('/subscriptions/:id/refresh', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  return c.json(await refreshSubscription(c.env.DB, user.id, id));
+});
+
+calendar.delete('/subscriptions/:id', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  await deleteSubscription(c.env.DB, user.id, id);
   return c.json({ ok: true });
 });
 
