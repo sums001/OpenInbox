@@ -260,7 +260,11 @@ export default function CalendarPage() {
 
   const handleGridPointerDownCapture = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!hasActiveEventWindow) return;
+      if (!hasActiveEventWindow) {
+        // No window open: never swallow anything.
+        swallowNextGridClickRef.current = 0;
+        return;
+      }
       dismissAllEventWindows();
       swallowNextGridClickRef.current = Date.now() + 500;
       e.stopPropagation();
@@ -268,16 +272,17 @@ export default function CalendarPage() {
     [hasActiveEventWindow, dismissAllEventWindows],
   );
 
-  const handleGridClickCapture = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      if (!hasActiveEventWindow && Date.now() >= swallowNextGridClickRef.current) return;
-      swallowNextGridClickRef.current = 0;
-      dismissAllEventWindows();
-      e.stopPropagation();
-      e.preventDefault();
-    },
-    [hasActiveEventWindow, dismissAllEventWindows],
-  );
+  // Only swallow the click that belongs to a pointerdown which just dismissed a window. Must not
+  // depend on hasActiveEventWindow: a window opened by this very click's pointerup would otherwise
+  // be closed again by the trailing click event.
+  const handleGridClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (swallowNextGridClickRef.current === 0) return;
+    const swallow = Date.now() < swallowNextGridClickRef.current;
+    swallowNextGridClickRef.current = 0;
+    if (!swallow) return;
+    e.stopPropagation();
+    e.preventDefault();
+  }, []);
 
   // Support deep-link ?date=YYYY-MM-DD and CommandPalette ?new=1.
   useEffect(() => {

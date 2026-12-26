@@ -482,7 +482,14 @@ export function TimeGridView({
   const draggingActive = !!gesture?.started;
 
   return (
-    <div className={cn('flex h-full min-h-0 flex-col bg-surface', draggingActive && 'select-none')}>
+    <div
+      className={cn(
+        'flex h-full min-h-0 flex-col bg-surface',
+        draggingActive && 'select-none',
+        draggingActive && gesture?.kind === 'move' && '[&_*]:cursor-grabbing!',
+        draggingActive && gesture?.kind === 'resize' && '[&_*]:cursor-ns-resize!',
+      )}
+    >
       {/* Header row with day titles + all-day strip */}
       <div className="shrink-0 overflow-hidden border-b border-border bg-bg/60">
         <div className={cn('grid', mode === 'week' ? 'grid-cols-[52px_repeat(7,minmax(0,1fr))] sm:grid-cols-[64px_repeat(7,minmax(0,1fr))]' : 'grid-cols-[52px_1fr] sm:grid-cols-[64px_1fr]')}>
@@ -649,7 +656,7 @@ export function TimeGridView({
                 <div
                   key={day.toISOString()}
                   onPointerDown={(e) => startCreate(dayIdx, e)}
-                  className={cn('relative cursor-pointer border-r border-border/60 last:border-r-0', draggingActive ? 'touch-none' : 'touch-pan-y')}
+                  className={cn('relative cursor-default border-r border-border/60 last:border-r-0', draggingActive ? 'touch-none' : 'touch-pan-y')}
                 >
                   {/* Hour & half-hour lines */}
                   {HOURS.map((h) => (
@@ -740,7 +747,7 @@ export function TimeGridView({
                         onPointerDown={(e) => startMove(ev, dayIdx, e)}
                         className={cn(
                           'group/ev absolute z-10 flex flex-col overflow-hidden rounded-[6px] px-1.5 py-0.5 text-left transition-opacity hover:z-30 hover:opacity-95 focus-visible:z-30',
-                          ev.canEdit ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
+                          'cursor-pointer',
                           draggingActive ? 'touch-none' : 'touch-pan-y',
                           isBeingDragged && 'pointer-events-none opacity-25',
                         )}

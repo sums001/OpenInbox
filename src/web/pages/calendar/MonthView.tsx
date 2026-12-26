@@ -275,7 +275,7 @@ export function MonthView({
   };
 
   return (
-    <div className={cn('flex h-full min-h-0 flex-col bg-surface', drag?.started && 'select-none')}>
+    <div className={cn('flex h-full min-h-0 flex-col bg-surface', drag?.started && 'select-none [&_*]:cursor-grabbing!')}>
       <div className="grid shrink-0 grid-cols-7 border-b border-border bg-bg/60">
         {weekdays.map((w) => (
           <div key={w} className="border-r border-border/60 px-2 py-2 text-center text-[11px] font-semibold tracking-wide text-faint uppercase last:border-r-0 sm:text-left">
@@ -314,7 +314,7 @@ export function MonthView({
                 onCreateOnDay(day, e.currentTarget.getBoundingClientRect());
               }}
               className={cn(
-                'group flex min-h-0 min-w-0 cursor-pointer touch-pan-y flex-col border-r border-b border-border p-1 transition-colors hover:bg-surface-2/40 sm:p-1.5',
+                'group flex min-h-0 min-w-0 cursor-default touch-pan-y flex-col border-r border-b border-border p-1 transition-colors hover:bg-surface-2/40 sm:p-1.5',
                 drag?.started && 'touch-none',
                 (idx + 1) % 7 === 0 && 'border-r-0',
                 idx >= 35 && 'border-b-0',
@@ -347,7 +347,7 @@ export function MonthView({
                       title={ev.title}
                       className={cn(
                         'flex w-full items-center gap-1 rounded-[5px] border px-1.5 py-[2px] text-left text-[11px] leading-tight font-medium transition-opacity hover:opacity-85',
-                        ev.canEdit ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
+                        'cursor-pointer',
                         drag?.started ? 'touch-none' : 'touch-pan-y',
                         isDragged && 'pointer-events-none border-dashed opacity-25',
                       )}
