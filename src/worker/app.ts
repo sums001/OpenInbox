@@ -157,15 +157,16 @@ apiApp.route('/calendar', calendar);
 apiApp.route('/', mail);
 apiApp.route('/', compose);
 
-// Dispatch CalDAV probes on / (PROPFIND/OPTIONS/REPORT), /.well-known/caldav, and /api/v1/caldav/*
-// directly (exempt from cookies, CSRF, and Inbox API Bearer middleware). Keep GET/HEAD / on static assets.
+// Dispatch CalDAV probes on / and /principals/* (PROPFIND/OPTIONS/REPORT), /.well-known/caldav, and /api/v1/caldav/*
+// directly (exempt from cookies, CSRF, and Inbox API Bearer middleware). Keep GET/HEAD on static assets.
 export const app = {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const pathname = new URL(req.url).pathname;
-    const isRootCaldav =
-      pathname === '/' && (req.method === 'PROPFIND' || req.method === 'OPTIONS' || req.method === 'REPORT');
+    const isWebdavMethod = req.method === 'PROPFIND' || req.method === 'OPTIONS' || req.method === 'REPORT';
+    const isRootOrPrincipals = pathname === '/' || pathname === '/principals' || pathname.startsWith('/principals/');
+    const isRootOrPrincipalsProbe = isWebdavMethod && isRootOrPrincipals;
     if (
-      isRootCaldav ||
+      isRootOrPrincipalsProbe ||
       pathname === '/.well-known/caldav' ||
       pathname === '/.well-known/caldav/' ||
       pathname === '/api/v1/caldav' ||
@@ -179,7 +180,7 @@ export const app = {
       if (!headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
     }
-    if (pathname === '/' && env.ASSETS) {
+    if (isRootOrPrincipals && env.ASSETS) {
       return env.ASSETS.fetch(req);
     }
     return apiApp.fetch(req, env, ctx);

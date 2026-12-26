@@ -107,6 +107,7 @@ export function serializeIcsCalendar(input: {
   description?: string;
   events: IcsExportEvent[];
   nowMs?: number;
+  caldavObject?: boolean;
 }): string {
   const dtstamp = formatUtcDateTime(input.nowMs ?? Date.now());
   const lines: string[] = [
@@ -114,11 +115,14 @@ export function serializeIcsCalendar(input: {
     'VERSION:2.0',
     'PRODID:-//OpenInbox//Calendar//EN',
     'CALSCALE:GREGORIAN',
-    'METHOD:PUBLISH',
-    `X-WR-CALNAME:${escapeIcsText(input.name)}`,
   ];
-  if (input.description) {
-    lines.push(`X-WR-CALDESC:${escapeIcsText(input.description)}`);
+  // RFC 4791 §4.1 forbids METHOD in CalDAV calendar object resources.
+  if (!input.caldavObject) {
+    lines.push('METHOD:PUBLISH');
+    lines.push(`X-WR-CALNAME:${escapeIcsText(input.name)}`);
+    if (input.description) {
+      lines.push(`X-WR-CALDESC:${escapeIcsText(input.description)}`);
+    }
   }
 
   for (const ev of input.events) {

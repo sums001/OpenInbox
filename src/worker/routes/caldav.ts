@@ -19,22 +19,27 @@ import {
   calendarCollectionResponseXml,
   calendarHomeResponseXml,
   DAV_HEADERS,
+  escapeXml,
   eventItemResponseXml,
   extractProppatchUpdates,
   multistatusXml,
   notFoundResponseXml,
   parseCaldavReportXml,
+  parsePropfindXml,
   principalCollectionResponseXml,
   principalResponseXml,
+  principalSearchPropertySetXml,
   proppatchAckXml,
+  serviceRootResponseXml,
   syncTokenUri,
+  validSyncTokenErrorXml,
 } from '../../shared/caldav-xml';
 import { getCalendarAccess } from '../services/calendars';
 import type { EventRow } from '../services/calendar-events';
 
 const MAX_PUT_BYTES = 1 * 1024 * 1024; // 1 MB
 const CALDAV_PASSWORD_PREFIX = 'oical_';
-const CALDAV_METHODS = ['OPTIONS', 'PROPFIND', 'PROPPATCH', 'REPORT', 'GET', 'HEAD', 'PUT', 'DELETE', 'MKCOL'] as const;
+const CALDAV_METHODS = ['OPTIONS', 'PROPFIND', 'PROPPATCH', 'REPORT', 'GET', 'HEAD', 'PUT', 'DELETE', 'MKCOL', 'MKCALENDAR'] as const;
 
 interface CaldavUser {
   userId: number;
@@ -240,15 +245,27 @@ function groupRowsByUid(rows: EventRow[]): Map<string, EventRow[]> {
   return map;
 }
 
-// Well-known discovery redirect to /api/v1/caldav/.
-// Use 308 Permanent Redirect so Apple Calendar preserves PROPFIND/REPORT instead of downgrading to GET.
-const wellKnownHandler = async (c: { env: AppBindings['Bindings']; req: { method: string } }) => {
+function withTrailingSlash(p: string): string {
+  return p.endsWith('/') ? p : `${p}/`;
+}
+
+function optionsOkResponse(): Response {
+  return new Response(null, {
+    status: 200,
+    headers: { ...DAV_HEADERS, 'Content-Length': '0' },
+  });
+}
+
+// Well-known discovery:
+// - OPTIONS returns 200 + DAV headers (no auth).
+// - GET/HEAD return 308 Permanent Redirect to /api/v1/caldav/.
+// - PROPFIND/REPORT are handled directly (behind caldavGuard) so Apple CoreDAV never hits a
+//   redirect that strips Authorization headers during its 401 -> retry handshake.
+const wellKnownRedirect = async (c: { env: AppBindings['Bindings']; req: { method: string } }) => {
   if (!(await isSetupComplete(c.env.DB))) return new Response('Finish setup first.\n', { status: 409, headers: DAV_HEADERS });
   const settings = await loadSettings(c.env.DB);
   if (settings.calendarGlobalEnabled !== 1) return new Response('Calendar is disabled.\n', { status: 404, headers: DAV_HEADERS });
-  if (c.req.method === 'OPTIONS') {
-    return new Response(null, { status: 200, headers: DAV_HEADERS });
-  }
+  if (c.req.method === 'OPTIONS') return optionsOkResponse();
   return new Response(null, {
     status: 308,
     headers: {
@@ -257,32 +274,16 @@ const wellKnownHandler = async (c: { env: AppBindings['Bindings']; req: { method
     },
   });
 };
-caldav.on([...CALDAV_METHODS], '/.well-known/caldav', wellKnownHandler);
-caldav.on([...CALDAV_METHODS], '/.well-known/caldav/', wellKnownHandler);
+caldav.on(['OPTIONS', 'GET', 'HEAD'], '/.well-known/caldav', wellKnownRedirect);
+caldav.on(['OPTIONS', 'GET', 'HEAD'], '/.well-known/caldav/', wellKnownRedirect);
 
-// Global setup / kill-switch gate + Basic Auth middleware for / (CalDAV probes) and /api/v1/caldav routes.
+// Global setup / kill-switch gate + Basic Auth middleware for CalDAV routes.
 const caldavGuard: MiddlewareHandler<CaldavEnv> = async (c, next) => {
   if (!(await isSetupComplete(c.env.DB))) return new Response('Finish setup first.\n', { status: 409, headers: DAV_HEADERS });
   const settings = await loadSettings(c.env.DB);
   if (settings.calendarGlobalEnabled !== 1) return new Response('Calendar is disabled.\n', { status: 404, headers: DAV_HEADERS });
 
-  if (c.req.method === 'OPTIONS') {
-    const authHeader = c.req.header('authorization');
-    if (authHeader) {
-      const { user, rateLimited } = await authenticateCaldav(c.env.DB, authHeader, c.executionCtx);
-      if (rateLimited !== undefined) {
-        return new Response('Too many requests.\n', {
-          status: 429,
-          headers: { ...DAV_HEADERS, 'Retry-After': String(rateLimited) },
-        });
-      }
-      if (!user) return unauthorizedResponse();
-      if (!user.calendarEnabled || !user.caldavEnabled) {
-        return new Response('CalDAV is disabled for this account.\n', { status: 403, headers: DAV_HEADERS });
-      }
-    }
-    return new Response(null, { status: 200, headers: DAV_HEADERS });
-  }
+  if (c.req.method === 'OPTIONS') return optionsOkResponse();
 
   const { user, rateLimited } = await authenticateCaldav(c.env.DB, c.req.header('authorization'), c.executionCtx);
   if (rateLimited !== undefined) {
@@ -304,14 +305,28 @@ const caldavGuard: MiddlewareHandler<CaldavEnv> = async (c, next) => {
 
 caldav.use('*', async (c, next) => {
   const p = new URL(c.req.url).pathname;
-  if (p === '/' || p === CALDAV_BASE || p.startsWith(`${CALDAV_BASE}/`)) {
+  const isWellKnown = p === '/.well-known/caldav' || p === '/.well-known/caldav/';
+  if (isWellKnown && (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS')) {
+    return next();
+  }
+  if (
+    isWellKnown ||
+    p === '/' ||
+    p === '/principals' ||
+    p.startsWith('/principals/') ||
+    p === CALDAV_BASE ||
+    p.startsWith(`${CALDAV_BASE}/`)
+  ) {
     return caldavGuard(c, next);
   }
   return next();
 });
 
-// 1. Root service & principal discovery: /, /api/v1/caldav, and /api/v1/caldav/
-const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: string; url: string } }) => {
+// 1. Service root & discovery: /, /.well-known/caldav, /api/v1/caldav, and /api/v1/caldav/
+const handleServiceRoot = async (c: {
+  get: (k: 'caldavUser') => CaldavUser;
+  req: { method: string; url: string; text: () => Promise<string> };
+}) => {
   const user = c.get('caldavUser');
   const reqPath = new URL(c.req.url).pathname;
   if (c.req.method === 'GET' || c.req.method === 'HEAD') {
@@ -320,15 +335,37 @@ const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: st
       headers: { ...DAV_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' },
     });
   }
-  if (c.req.method === 'PROPFIND' || c.req.method === 'REPORT') {
+  if (c.req.method === 'PROPFIND') {
+    const reqXml = await c.req.text().catch(() => '');
+    const propfind = parsePropfindXml(reqXml);
     return xmlResponse(
       multistatusXml([
-        principalResponseXml({
-          href: reqPath === '/' ? '/' : `${CALDAV_BASE}/`,
+        serviceRootResponseXml({
+          href: reqPath,
           principalHref: principalHrefOf(user.email),
           calendarHomeHref: calendarHomeHrefOf(user.email),
           displayName: user.name || user.email,
-          email: user.email,
+          propfind,
+        }),
+      ]),
+    );
+  }
+  if (c.req.method === 'REPORT') {
+    const reqXml = await c.req.text().catch(() => '');
+    const parsed = parseCaldavReportXml(reqXml);
+    if (parsed.kind === 'principal-search-property-set') {
+      return xmlResponse(principalSearchPropertySetXml(), 200);
+    }
+    if (parsed.kind === 'principal-property-search') {
+      return xmlResponse(multistatusXml([]));
+    }
+    return xmlResponse(
+      multistatusXml([
+        serviceRootResponseXml({
+          href: reqPath,
+          principalHref: principalHrefOf(user.email),
+          calendarHomeHref: calendarHomeHrefOf(user.email),
+          displayName: user.name || user.email,
         }),
       ]),
     );
@@ -336,35 +373,88 @@ const handleRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: st
   return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
 };
 
-caldav.on(['OPTIONS', 'PROPFIND', 'REPORT'], '/', handleRoot);
-caldav.on([...CALDAV_METHODS], CALDAV_BASE, handleRoot);
-caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/`, handleRoot);
+caldav.on(['OPTIONS', 'PROPFIND', 'REPORT'], '/', handleServiceRoot);
+caldav.on(['PROPFIND', 'PROPPATCH', 'REPORT', 'PUT', 'DELETE', 'MKCOL', 'MKCALENDAR'], '/.well-known/caldav', handleServiceRoot);
+caldav.on(['PROPFIND', 'PROPPATCH', 'REPORT', 'PUT', 'DELETE', 'MKCOL', 'MKCALENDAR'], '/.well-known/caldav/', handleServiceRoot);
+caldav.on([...CALDAV_METHODS], CALDAV_BASE, handleServiceRoot);
+caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/`, handleServiceRoot);
 
-// 2. Principal collection root: /api/v1/caldav/principals/
-const handlePrincipalsRoot = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: string } }) => {
+// 2. Principal collection root: /principals/ and /api/v1/caldav/principals/
+const handlePrincipalsRoot = async (c: {
+  get: (k: 'caldavUser') => CaldavUser;
+  req: { method: string; url: string; text: () => Promise<string> };
+}) => {
   const user = c.get('caldavUser');
-  if (c.req.method === 'PROPFIND' || c.req.method === 'REPORT') {
-    return xmlResponse(multistatusXml([principalCollectionResponseXml(principalHrefOf(user.email))]));
+  const selfHref = withTrailingSlash(new URL(c.req.url).pathname);
+  if (c.req.method === 'PROPFIND') {
+    const reqXml = await c.req.text().catch(() => '');
+    const propfind = parsePropfindXml(reqXml);
+    return xmlResponse(multistatusXml([principalCollectionResponseXml(principalHrefOf(user.email), selfHref, propfind)]));
+  }
+  if (c.req.method === 'REPORT') {
+    const reqXml = await c.req.text().catch(() => '');
+    const parsed = parseCaldavReportXml(reqXml);
+    if (parsed.kind === 'principal-search-property-set') {
+      return xmlResponse(principalSearchPropertySetXml(), 200);
+    }
+    if (parsed.kind === 'principal-property-search') {
+      return xmlResponse(multistatusXml([]));
+    }
+    return xmlResponse(multistatusXml([principalCollectionResponseXml(principalHrefOf(user.email), selfHref)]));
   }
   return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
 };
 
+caldav.on(['OPTIONS', 'PROPFIND', 'REPORT'], '/principals', handlePrincipalsRoot);
+caldav.on(['OPTIONS', 'PROPFIND', 'REPORT'], '/principals/', handlePrincipalsRoot);
 caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/principals`, handlePrincipalsRoot);
 caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/principals/`, handlePrincipalsRoot);
 
-// 3. Principal URL: /api/v1/caldav/principals/:email/
-const handlePrincipal = (c: { get: (k: 'caldavUser') => CaldavUser; req: { method: string; param: (k: string) => string } }) => {
+// 3. Principal URL: /principals/:email/ and /api/v1/caldav/principals/:email/
+const handlePrincipal = async (c: {
+  get: (k: 'caldavUser') => CaldavUser;
+  req: { method: string; url: string; param: (k: string) => string; text: () => Promise<string> };
+}) => {
   const user = c.get('caldavUser');
   const paramEmail = safeDecode(c.req.param('email')).trim().toLowerCase();
   if (paramEmail !== user.email.trim().toLowerCase()) {
     return new Response('Forbidden\n', { status: 403, headers: DAV_HEADERS });
   }
-  if (c.req.method === 'PROPFIND' || c.req.method === 'REPORT') {
-    const pHref = principalHrefOf(user.email);
+  const selfHref = withTrailingSlash(new URL(c.req.url).pathname);
+  const pHref = principalHrefOf(user.email);
+  if (c.req.method === 'PROPPATCH') {
+    const reqXml = await c.req.text().catch(() => '');
+    return xmlResponse(proppatchAckXml(selfHref, reqXml));
+  }
+  if (c.req.method === 'PROPFIND') {
+    const reqXml = await c.req.text().catch(() => '');
+    const propfind = parsePropfindXml(reqXml);
     return xmlResponse(
       multistatusXml([
         principalResponseXml({
-          href: pHref,
+          href: selfHref,
+          principalHref: pHref,
+          calendarHomeHref: calendarHomeHrefOf(user.email),
+          displayName: user.name || user.email,
+          email: user.email,
+          propfind,
+        }),
+      ]),
+    );
+  }
+  if (c.req.method === 'REPORT') {
+    const reqXml = await c.req.text().catch(() => '');
+    const parsed = parseCaldavReportXml(reqXml);
+    if (parsed.kind === 'principal-search-property-set') {
+      return xmlResponse(principalSearchPropertySetXml(), 200);
+    }
+    if (parsed.kind === 'principal-property-search') {
+      return xmlResponse(multistatusXml([]));
+    }
+    return xmlResponse(
+      multistatusXml([
+        principalResponseXml({
+          href: selfHref,
           principalHref: pHref,
           calendarHomeHref: calendarHomeHrefOf(user.email),
           displayName: user.name || user.email,
@@ -376,6 +466,8 @@ const handlePrincipal = (c: { get: (k: 'caldavUser') => CaldavUser; req: { metho
   return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
 };
 
+caldav.on(['OPTIONS', 'PROPFIND', 'REPORT'], '/principals/:email', handlePrincipal);
+caldav.on(['OPTIONS', 'PROPFIND', 'REPORT'], '/principals/:email/', handlePrincipal);
 caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/principals/:email`, handlePrincipal);
 caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/principals/:email/`, handlePrincipal);
 
@@ -396,20 +488,25 @@ interface CalListRow {
 const handleCalendarHome = async (c: {
   env: AppBindings['Bindings'];
   get: (k: 'caldavUser') => CaldavUser;
-  req: { method: string; param: (k: string) => string; header: (k: string) => string | undefined };
+  req: { method: string; url: string; param: (k: string) => string; header: (k: string) => string | undefined; text: () => Promise<string> };
 }) => {
   const user = c.get('caldavUser');
   const paramEmail = safeDecode(c.req.param('email')).trim().toLowerCase();
   if (paramEmail !== user.email.trim().toLowerCase()) {
     return new Response('Forbidden\n', { status: 403, headers: DAV_HEADERS });
   }
-  const homeHref = calendarHomeHrefOf(user.email);
+  const homeHref = withTrailingSlash(new URL(c.req.url).pathname);
   if (c.req.method === 'PROPPATCH') {
-    return xmlResponse(proppatchAckXml(homeHref));
+    const reqXml = await c.req.text().catch(() => '');
+    return xmlResponse(proppatchAckXml(homeHref, reqXml));
   }
-  if (c.req.method !== 'PROPFIND') {
+  if (c.req.method !== 'PROPFIND' && c.req.method !== 'REPORT') {
     return new Response('Method Not Allowed\n', { status: 405, headers: DAV_HEADERS });
   }
+  const reqXml = await c.req.text().catch(() => '');
+  const isReport = c.req.method === 'REPORT';
+  const parsedReport = isReport ? parseCaldavReportXml(reqXml) : null;
+  const propfind = isReport ? undefined : parsePropfindXml(reqXml);
   const depth = (c.req.header('depth') ?? '1').trim();
   const pHref = principalHrefOf(user.email);
   const rows = await all<CalListRow>(
@@ -433,17 +530,43 @@ const handleCalendarHome = async (c: {
     homeEventCount += Number(r.event_count ?? 0);
     homeMaxUpdated = Math.max(homeMaxUpdated, r.updated_at, Number(r.max_event_updated_at ?? 0));
   }
+  const homeCtag = `home-${rows.length}-${homeEventCount}-${homeMaxUpdated}`;
+  const homeToken = syncTokenUri(homeCtag);
+
+  if (isReport && parsedReport?.kind === 'sync') {
+    if (parsedReport.syncToken && parsedReport.syncToken === homeToken) {
+      return xmlResponse(multistatusXml([], [`<d:sync-token>${escapeXml(homeToken)}</d:sync-token>`]));
+    }
+    const items = rows.map((r, idx) => {
+      const isOwner = r.owner_user_id === user.userId;
+      const canWrite = isOwner || r.share_permission === 'write';
+      const color = isOwner ? r.color : (r.share_color || r.color);
+      return calendarCollectionResponseXml({
+        href: `${homeHref}${r.id}/`,
+        principalHref: pHref,
+        name: r.name,
+        description: r.description,
+        color,
+        ctag: `cal-${r.id}-${r.updated_at}-${r.event_count}-${r.max_event_updated_at}`,
+        canWrite,
+        order: idx + 1,
+      });
+    });
+    return xmlResponse(multistatusXml(items, [`<d:sync-token>${escapeXml(homeToken)}</d:sync-token>`]));
+  }
+
   const responses: string[] = [
     calendarHomeResponseXml({
       href: homeHref,
       principalHref: pHref,
       displayName: user.name || user.email,
-      ctag: `home-${rows.length}-${homeEventCount}-${homeMaxUpdated}`,
+      ctag: homeCtag,
+      propfind,
     }),
   ];
 
   if (depth !== '0') {
-    for (const r of rows) {
+    rows.forEach((r, idx) => {
       const isOwner = r.owner_user_id === user.userId;
       const canWrite = isOwner || r.share_permission === 'write';
       const color = isOwner ? r.color : (r.share_color || r.color);
@@ -456,9 +579,11 @@ const handleCalendarHome = async (c: {
           color,
           ctag: `cal-${r.id}-${r.updated_at}-${r.event_count}-${r.max_event_updated_at}`,
           canWrite,
+          order: idx + 1,
+          propfind,
         }),
       );
-    }
+    });
   }
 
   return xmlResponse(multistatusXml(responses));
@@ -471,7 +596,7 @@ caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/calendars/:email/`, handleCalenda
 const handleCalendarCollection = async (c: {
   env: AppBindings['Bindings'];
   get: (k: 'caldavUser') => CaldavUser;
-  req: { method: string; param: (k: string) => string; header: (k: string) => string | undefined; text: () => Promise<string> };
+  req: { method: string; url: string; param: (k: string) => string; header: (k: string) => string | undefined; text: () => Promise<string> };
 }) => {
   const user = c.get('caldavUser');
   const paramEmail = safeDecode(c.req.param('email')).trim().toLowerCase();
@@ -494,8 +619,7 @@ const handleCalendarCollection = async (c: {
   const canWrite = role === 'owner' || role === 'write';
   const color = role === 'owner' ? cal.color : (shareColor || cal.color);
   const pHref = principalHrefOf(user.email);
-  const homeHref = calendarHomeHrefOf(user.email);
-  const calHref = `${homeHref}${cal.id}/`;
+  const calHref = withTrailingSlash(new URL(c.req.url).pathname);
 
   if (c.req.method === 'PROPPATCH') {
     const reqXml = await c.req.text().catch(() => '');
@@ -519,12 +643,13 @@ const handleCalendarCollection = async (c: {
         user.userId,
       );
     }
-    return xmlResponse(proppatchAckXml(calHref));
+    return xmlResponse(proppatchAckXml(calHref, reqXml));
   }
 
   if (c.req.method === 'PROPFIND') {
     const depth = (c.req.header('depth') ?? '1').trim();
     const reqXml = await c.req.text().catch(() => '');
+    const propfind = parsePropfindXml(reqXml);
     const wantsData = /<(?:[A-Za-z0-9_-]+:)?calendar-data\b/i.test(reqXml);
     const meta = await first<{ event_count: number; max_event_updated_at: number }>(
       c.env.DB,
@@ -541,6 +666,7 @@ const handleCalendarCollection = async (c: {
         color,
         ctag,
         canWrite,
+        propfind,
       }),
     ];
 
@@ -556,12 +682,14 @@ const handleCalendarCollection = async (c: {
           eventItemResponseXml({
             href: `${calHref}${encodeURIComponent(uid)}.ics`,
             etag: eventEtag(cal.id, group),
+            propfind,
             ...(wantsData
               ? {
                   calendarData: serializeIcsCalendar({
                     name: cal.name,
                     description: cal.description,
                     events: rowsToExportEvents(group),
+                    caldavObject: true,
                   }),
                 }
               : {}),
@@ -603,6 +731,7 @@ const handleCalendarCollection = async (c: {
                     name: cal.name,
                     description: cal.description,
                     events: rowsToExportEvents(group),
+                    caldavObject: true,
                   }),
                 }
               : {}),
@@ -615,8 +744,16 @@ const handleCalendarCollection = async (c: {
     let maxUpdated = 0;
     for (const r of rows) if (r.updated_at > maxUpdated) maxUpdated = r.updated_at;
     const ctag = `cal-${cal.id}-${cal.updated_at}-${rows.length}-${maxUpdated}`;
+    const currentToken = syncTokenUri(ctag);
 
-    // calendar-query or sync-collection
+    if (parsed.kind === 'sync' && parsed.syncToken) {
+      if (parsed.syncToken === currentToken) {
+        return xmlResponse(multistatusXml([], [`<d:sync-token>${escapeXml(currentToken)}</d:sync-token>`]));
+      }
+      return xmlResponse(validSyncTokenErrorXml(), 403);
+    }
+
+    // calendar-query or initial sync-collection
     for (const [uid, group] of byUid) {
       if (parsed.kind === 'query' && parsed.timeRange && !eventGroupOverlapsRange(group, parsed.timeRange.startMs, parsed.timeRange.endMs)) {
         continue;
@@ -631,13 +768,14 @@ const handleCalendarCollection = async (c: {
                   name: cal.name,
                   description: cal.description,
                   events: rowsToExportEvents(group),
+                  caldavObject: true,
                 }),
               }
             : {}),
         }),
       );
     }
-    const extra = parsed.kind === 'sync' ? [`<d:sync-token>${syncTokenUri(ctag)}</d:sync-token>`] : [];
+    const extra = parsed.kind === 'sync' ? [`<d:sync-token>${escapeXml(currentToken)}</d:sync-token>`] : [];
     return xmlResponse(multistatusXml(responses, extra));
   }
 
@@ -692,6 +830,7 @@ caldav.on([...CALDAV_METHODS], `${CALDAV_BASE}/calendars/:email/:calendarId/:res
       name: cal.name,
       description: cal.description,
       events: rowsToExportEvents(rows),
+      caldavObject: true,
     });
     return new Response(c.req.method === 'HEAD' ? null : ics, {
       status: 200,

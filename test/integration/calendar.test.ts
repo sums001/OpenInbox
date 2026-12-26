@@ -654,12 +654,16 @@ describe('Calendar API & cross-domain sharing', () => {
     });
     const bobPw = bobCreated.password as string;
 
-    // .well-known returns 308 Permanent Redirect to /api/v1/caldav/; old /caldav/ returns 404.
-    for (const method of ['GET', 'PROPFIND'] as const) {
+    // .well-known: GET/HEAD return 308 Permanent Redirect to /api/v1/caldav/;
+    // unauthenticated PROPFIND returns 401 directly (no auth-stripping redirect); old /caldav/ returns 404.
+    for (const method of ['GET', 'HEAD'] as const) {
       const wk = await w.anon.request(method, '/.well-known/caldav');
       expect(wk.status).toBe(308);
       expect(wk.headers.get('location')).toBe('/api/v1/caldav/');
     }
+    const wkPropfind = await w.anon.request('PROPFIND', '/.well-known/caldav');
+    expect(wkPropfind.status).toBe(401);
+    expect(wkPropfind.headers.get('www-authenticate')).toBe('Basic realm="OpenInbox CalDAV"');
     expect((await w.anon.request('PROPFIND', '/caldav/')).status).toBe(404);
 
     // Unauthenticated OPTIONS returns 200 with DAV capabilities on /.well-known/caldav, /, and /api/v1/caldav.
@@ -849,5 +853,193 @@ describe('Calendar API & cross-domain sharing', () => {
     await w.bob.post('/api/calendar/disable');
     expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM caldav_passwords WHERE user_id = ?').bind(bobUserId).first<{ n: number }>())?.n).toBe(0);
     expect((await env.DB.prepare('SELECT caldav_enabled FROM users WHERE id = ?').bind(bobUserId).first<{ caldav_enabled: number }>())?.caldav_enabled).toBe(0);
+  });
+
+  it('completes full Apple Calendar (iOS & macOS CoreDAV) account verification and sync handshake', async () => {
+    const enc = new TextEncoder();
+    const basic = (email: string, key: string) => ({ Authorization: `Basic ${btoa(`${email}:${key}`)}` });
+
+    await w.admin.patch('/api/calendar/caldav', { enabled: true });
+    const created = await w.admin.post('/api/calendar/caldav/passwords', {
+      name: 'Apple CoreDAV',
+      password: 'correct horse battery',
+    });
+    const pw = created.password as string;
+    const auth = basic('admin@example.com', pw);
+    const xmlHeaders = { 'Content-Type': 'application/xml; charset=utf-8' };
+
+    // 1. Unauthenticated PROPFIND /.well-known/caldav with Apple CoreDAV XML body -> 401 (no redirect).
+    const discoveryBody =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<A:propfind xmlns:A="DAV:"><A:prop>' +
+      '<A:current-user-principal/><A:principal-URL/><A:resourcetype/>' +
+      '</A:prop></A:propfind>';
+    const step1 = await w.anon.request('PROPFIND', '/.well-known/caldav', enc.encode(discoveryBody), {
+      ...xmlHeaders,
+      Depth: '0',
+    });
+    expect(step1.status).toBe(401);
+    expect(step1.headers.get('www-authenticate')).toBe('Basic realm="OpenInbox CalDAV"');
+
+    // 2. Authenticated PROPFIND /.well-known/caldav (Depth: 0) -> 207, collection (NOT principal).
+    const step2 = await w.anon.request('PROPFIND', '/.well-known/caldav', enc.encode(discoveryBody), {
+      ...auth,
+      ...xmlHeaders,
+      Depth: '0',
+    });
+    expect(step2.status).toBe(207);
+    const step2Xml = await step2.text();
+    expect(step2Xml).toContain('<d:href>/.well-known/caldav</d:href>');
+    expect(step2Xml).toContain('<d:collection/>');
+    expect(step2Xml).not.toContain('<d:principal/>');
+    const principalMatch = /<d:current-user-principal><d:href>([^<]+)<\/d:href><\/d:current-user-principal>/.exec(step2Xml);
+    expect(principalMatch).toBeTruthy();
+    const principalUrl = principalMatch![1];
+    expect(principalUrl).toBe('/api/v1/caldav/principals/admin%40example.com/');
+
+    // 3. Authenticated PROPFIND on principal URL with Apple's 13-property multi-namespace XML.
+    const principalBody =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<A:propfind xmlns:A="DAV:"><A:prop>' +
+      '<B:calendar-home-set xmlns:B="urn:ietf:params:xml:ns:caldav"/>' +
+      '<B:calendar-user-address-set xmlns:B="urn:ietf:params:xml:ns:caldav"/>' +
+      '<A:current-user-principal/>' +
+      '<A:displayname/>' +
+      '<C:dropbox-home-URL xmlns:C="http://calendarserver.org/ns/"/>' +
+      '<C:email-address-set xmlns:C="http://calendarserver.org/ns/"/>' +
+      '<C:notification-URL xmlns:C="http://calendarserver.org/ns/"/>' +
+      '<A:principal-collection-set/>' +
+      '<A:principal-URL/>' +
+      '<A:resourcetype/>' +
+      '<B:schedule-inbox-URL xmlns:B="urn:ietf:params:xml:ns:caldav"/>' +
+      '<B:schedule-outbox-URL xmlns:B="urn:ietf:params:xml:ns:caldav"/>' +
+      '<A:supported-report-set/>' +
+      '</A:prop></A:propfind>';
+    const step3 = await w.anon.request('PROPFIND', principalUrl, enc.encode(principalBody), {
+      ...auth,
+      ...xmlHeaders,
+      Depth: '0',
+    });
+    expect(step3.status).toBe(207);
+    const step3Xml = await step3.text();
+    const [okPart, notFoundPart] = step3Xml.split('HTTP/1.1 200 OK');
+    expect(okPart).toContain('<d:principal/>');
+    expect(okPart).toContain('<c:calendar-home-set>');
+    expect(okPart).toContain('<cs:email-address-set><cs:email-address>admin@example.com</cs:email-address></cs:email-address-set>');
+    expect(okPart).not.toContain('ic:calendar-color');
+    expect(notFoundPart).toContain('HTTP/1.1 404 Not Found');
+    expect(notFoundPart).toContain('<cs:dropbox-home-URL/>');
+    expect(notFoundPart).toContain('<cs:notification-URL/>');
+    expect(notFoundPart).toContain('<c:schedule-inbox-URL/>');
+    expect(notFoundPart).toContain('<c:schedule-outbox-URL/>');
+    const homeMatch = /<c:calendar-home-set><d:href>([^<]+)<\/d:href><\/c:calendar-home-set>/.exec(okPart);
+    expect(homeMatch).toBeTruthy();
+    const homeUrl = homeMatch![1];
+
+    // 4. OPTIONS on principal URL and calendar-home URL -> 200 OK with DAV headers.
+    for (const p of [principalUrl, homeUrl]) {
+      const opt = await w.anon.request('OPTIONS', p, undefined, auth);
+      expect(opt.status).toBe(200);
+      expect(opt.headers.get('dav')).toContain('calendar-access');
+      expect(opt.headers.get('allow')).toContain('PROPFIND');
+    }
+
+    // 5. Authenticated PROPFIND on calendar-home (Depth: 1) with Apple multi-namespace XML incl. bulk-requests.
+    const homeBody =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<A:propfind xmlns:A="DAV:"><A:prop>' +
+      '<E:bulk-requests xmlns:E="http://me.com/_namespace/"/>' +
+      '<D:calendar-color xmlns:D="http://apple.com/ns/ical/"/>' +
+      '<C:getctag xmlns:C="http://calendarserver.org/ns/"/>' +
+      '<A:displayname/>' +
+      '<A:resourcetype/>' +
+      '<B:supported-calendar-component-set xmlns:B="urn:ietf:params:xml:ns:caldav"/>' +
+      '<A:sync-token/>' +
+      '</A:prop></A:propfind>';
+    const step5 = await w.anon.request('PROPFIND', homeUrl, enc.encode(homeBody), {
+      ...auth,
+      ...xmlHeaders,
+      Depth: '1',
+    });
+    expect(step5.status).toBe(207);
+    const step5Xml = await step5.text();
+    const responses = step5Xml.split('<d:response>').slice(1);
+    expect(responses.length).toBeGreaterThanOrEqual(2);
+    // Home response must NOT contain sync-token in its 200 OK propstat.
+    const homeOk = responses[0].split('HTTP/1.1 200 OK')[0];
+    expect(homeOk).not.toContain('<d:sync-token>');
+    // Child calendar collection MUST have calendar-color, getctag, sync-token, VEVENT, and 404 for bulk-requests.
+    const calResp = responses[1];
+    const calOk = calResp.split('HTTP/1.1 200 OK')[0];
+    expect(calOk).toContain('<c:calendar/>');
+    expect(calOk).toContain('<ic:calendar-color>');
+    expect(calOk).toContain('<cs:getctag>');
+    expect(calOk).toContain('<d:sync-token>');
+    expect(calOk).toContain('<c:comp name="VEVENT"/>');
+    const cal404 = calResp.split('HTTP/1.1 200 OK')[1];
+    expect(cal404).toContain('HTTP/1.1 404 Not Found');
+    expect(cal404).toContain('xmlns:ns1="http://me.com/_namespace/"');
+    expect(cal404).toContain('<ns1:bulk-requests');
+
+    const calHrefMatch = /<d:href>([^<]+)<\/d:href>/.exec(calResp);
+    expect(calHrefMatch).toBeTruthy();
+    const calUrl = calHrefMatch![1];
+
+    // 6. PUT event -> REPORT sync-collection (empty / matching / stale) -> REPORT multiget (no METHOD:PUBLISH).
+    const evtUrl = `${calUrl}apple-handshake-1.ics`;
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Apple Inc.//macOS Calendar//EN',
+      'BEGIN:VEVENT',
+      'UID:apple-handshake-1',
+      'DTSTART:20260901T140000Z',
+      'DTEND:20260901T150000Z',
+      'SUMMARY:CoreDAV Verified',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    expect(
+      (await w.anon.request('PUT', evtUrl, enc.encode(ics), { ...auth, 'Content-Type': 'text/calendar; charset=utf-8' })).status,
+    ).toBe(201);
+
+    const syncInitXml =
+      '<A:sync-collection xmlns:A="DAV:"><A:sync-token/><A:sync-level>1</A:sync-level><A:prop><A:getetag/></A:prop></A:sync-collection>';
+    const sync1 = await w.anon.request('REPORT', calUrl, enc.encode(syncInitXml), { ...auth, ...xmlHeaders });
+    expect(sync1.status).toBe(207);
+    const sync1Xml = await sync1.text();
+    expect(sync1Xml).toContain('apple-handshake-1.ics');
+    const tokenMatch = /<d:sync-token>([^<]+)<\/d:sync-token>/.exec(sync1Xml);
+    expect(tokenMatch).toBeTruthy();
+    const syncToken = tokenMatch![1];
+
+    // Matching sync-token returns 0 <d:response> items + same token.
+    const syncSameXml =
+      `<A:sync-collection xmlns:A="DAV:"><A:sync-token>${syncToken}</A:sync-token><A:sync-level>1</A:sync-level><A:prop><A:getetag/></A:prop></A:sync-collection>`;
+    const sync2 = await w.anon.request('REPORT', calUrl, enc.encode(syncSameXml), { ...auth, ...xmlHeaders });
+    expect(sync2.status).toBe(207);
+    const sync2Xml = await sync2.text();
+    expect(sync2Xml).not.toContain('<d:response>');
+    expect(sync2Xml).toContain(`<d:sync-token>${syncToken}</d:sync-token>`);
+
+    // Stale sync-token returns 403 <d:valid-sync-token/>.
+    const syncStaleXml =
+      '<A:sync-collection xmlns:A="DAV:"><A:sync-token>http://openinbox.local/ns/sync/stale</A:sync-token><A:sync-level>1</A:sync-level><A:prop><A:getetag/></A:prop></A:sync-collection>';
+    const sync3 = await w.anon.request('REPORT', calUrl, enc.encode(syncStaleXml), { ...auth, ...xmlHeaders });
+    expect(sync3.status).toBe(403);
+    expect(await sync3.text()).toContain('<d:valid-sync-token/>');
+
+    // multiget returns <c:calendar-data> WITHOUT METHOD:PUBLISH (RFC 4791 §4.1).
+    const mgXml =
+      `<B:calendar-multiget xmlns:A="DAV:" xmlns:B="urn:ietf:params:xml:ns:caldav">` +
+      `<A:prop><A:getetag/><B:calendar-data/></A:prop>` +
+      `<A:href>${evtUrl}</A:href>` +
+      `</B:calendar-multiget>`;
+    const mg = await w.anon.request('REPORT', calUrl, enc.encode(mgXml), { ...auth, ...xmlHeaders });
+    expect(mg.status).toBe(207);
+    const mgBody = await mg.text();
+    expect(mgBody).toContain('BEGIN:VCALENDAR');
+    expect(mgBody).toContain('SUMMARY:CoreDAV Verified');
+    expect(mgBody).not.toContain('METHOD:PUBLISH');
   });
 });
