@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { renderSVG } from 'uqr';
-import { Bell, Inbox, KeyRound, Laptop, LayoutGrid, Monitor, Moon, Shield, Smartphone, Sun, Trash } from 'lucide-react';
+import { Bell, Calendar, Inbox, KeyRound, Laptop, LayoutGrid, Monitor, Moon, Shield, Smartphone, Sun, Trash } from 'lucide-react';
 import { del, get, patch, post, errorText } from '../../lib/api';
 import { timeAgo } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
-import { useRefreshSession, useUser } from '../../lib/session';
+import { useRefreshSession, useSession, useUser } from '../../lib/session';
 import { useTheme } from '../../lib/theme';
 import { storageGet, storageSet } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
@@ -90,12 +90,35 @@ function Profile() {
 }
 
 function StartPage() {
+  const { data: session } = useSession();
   const user = useUser();
   const refresh = useRefreshSession();
   const { run, busy } = useAction();
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
-  if (!isAdmin) return null;
-  const value: 'admin' | 'mail' = user?.preferences?.startPage === 'mail' ? 'mail' : 'admin';
+  const calendarAvailable = session?.calendarGlobalEnabled !== false && user?.calendarEnabled === true;
+
+  const options: { value: 'admin' | 'mail' | 'calendar'; label: React.ReactNode }[] = [];
+  if (isAdmin) {
+    options.push({ value: 'admin', label: <span className="flex items-center gap-1.5"><LayoutGrid className="h-3.5 w-3.5" />Admin</span> });
+  }
+  options.push({ value: 'mail', label: <span className="flex items-center gap-1.5"><Inbox className="h-3.5 w-3.5" />Mail</span> });
+  if (calendarAvailable) {
+    options.push({ value: 'calendar', label: <span className="flex items-center gap-1.5"><Calendar className="h-3.5 w-3.5" />Calendar</span> });
+  }
+
+  if (options.length <= 1) return null;
+
+  const raw = user?.preferences?.startPage;
+  const value: 'admin' | 'mail' | 'calendar' =
+    raw === 'calendar'
+      ? calendarAvailable ? 'calendar' : 'mail'
+      : raw === 'mail'
+        ? 'mail'
+        : isAdmin
+          ? 'admin'
+          : 'mail';
+  const label = value === 'mail' ? 'Mail (/mail/all/inbox)' : value === 'calendar' ? 'Calendar (/calendar)' : 'Admin (/admin)';
+
   return (
     <Card>
       <CardHeader title="Start page" description="Where OpenInbox opens when you sign in or visit the home address." />
@@ -108,13 +131,10 @@ function StartPage() {
                 if (startPage === value || busy) return;
                 run('start-page', () => patch('/account', { preferences: { startPage } }).then(refresh), 'Saved');
               }}
-              options={[
-                { value: 'admin', label: <span className="flex items-center gap-1.5"><LayoutGrid className="h-3.5 w-3.5" />Admin</span> },
-                { value: 'mail', label: <span className="flex items-center gap-1.5"><Inbox className="h-3.5 w-3.5" />Mail</span> },
-              ]}
+              options={options}
             />
             <span className="text-xs text-muted">
-              Currently opens on <span className="font-medium text-fg">{value === 'mail' ? 'Mail (/mail/all/inbox)' : 'Admin (/admin)'}</span>
+              Currently opens on <span className="font-medium text-fg">{label}</span>
             </span>
           </div>
         </Field>

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Command, Inbox, Keyboard, LayoutGrid, LogOut, Monitor, Moon, Settings, Sun, UserRound } from 'lucide-react';
+import { Calendar, Command, Inbox, Keyboard, LayoutGrid, LogOut, Monitor, Moon, Settings, Sun, UserRound } from 'lucide-react';
 import { useSession } from '../../lib/session';
 import { errorText, post } from '../../lib/api';
 import type { Session } from '../../lib/types';
@@ -13,6 +13,10 @@ import { Switch } from '../ui/form';
 import { Dialog, Menu, MenuItem, MenuLabel, MenuSeparator, useToast } from '../ui/overlay';
 import { Avatar, Kbd } from '../ui/misc';
 
+const MailEventComposerHost = lazy(() =>
+  import('../../pages/calendar/MailEventComposerHost').then((m) => ({ default: m.MailEventComposerHost })),
+);
+
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
 export function AppShell() {
@@ -23,6 +27,7 @@ export function AppShell() {
   const navigate = useNavigate();
   const toast = useToast();
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
+  const showCalendar = session?.calendarGlobalEnabled !== false && user?.calendarEnabled !== false;
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
   const [singleKeys, setSingleKeys] = useState(singleKeysOn);
@@ -61,6 +66,7 @@ export function AppShell() {
   const nav = (to: string, label: string, Icon: typeof Inbox) => (
     <NavLink
       to={to}
+      aria-label={label}
       className={({ isActive }) =>
         cn(
           'flex h-7 items-center gap-[7px] rounded-[7px] px-2.5 text-[13px] font-medium transition-colors [&>svg]:h-[15px] [&>svg]:w-[15px]',
@@ -81,13 +87,14 @@ export function AppShell() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-bg pr-3 pl-3.5 sm:gap-5">
+      <header className="flex h-[calc(3rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-border bg-bg pt-[env(safe-area-inset-top)] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.875rem,env(safe-area-inset-left))] sm:gap-5">
         <NavLink to="/" className="flex items-center gap-[9px] md:w-[230px]">
           <LogoMark size={22} />
           <span className="hidden truncate text-sm font-semibold tracking-[-0.01em] md:inline">{session?.instanceName ?? 'OpenInbox'}</span>
         </NavLink>
         <nav className="flex items-center gap-0.5">
           {nav('/mail', 'Mail', Inbox)}
+          {showCalendar && nav('/calendar', 'Calendar', Calendar)}
           {isAdmin && nav('/admin', 'Admin', LayoutGrid)}
         </nav>
         <div className="flex-1" />
@@ -122,6 +129,11 @@ export function AppShell() {
           <MenuItem icon={<Settings />} onClick={() => navigate('/settings/signature')}>
             Mail settings
           </MenuItem>
+          {showCalendar && (
+            <MenuItem icon={<Calendar />} onClick={() => navigate('/settings/calendar')}>
+              Calendar settings
+            </MenuItem>
+          )}
           <MenuItem icon={<Keyboard />} onClick={() => setHelp(true)} hint={<Kbd>?</Kbd>}>
             Keyboard shortcuts
           </MenuItem>
@@ -144,6 +156,11 @@ export function AppShell() {
       </main>
 
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
+      {session?.calendarGlobalEnabled !== false && user?.calendarEnabled === true && (
+        <Suspense fallback={null}>
+          <MailEventComposerHost />
+        </Suspense>
+      )}
       <Dialog open={help} onClose={() => setHelp(false)} title="Keyboard shortcuts" size="lg">
         <div className="grid gap-x-9 sm:grid-cols-2">
           {SHORTCUTS.map(([keys, label]) => (

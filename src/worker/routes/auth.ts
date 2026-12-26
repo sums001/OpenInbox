@@ -32,6 +32,7 @@ auth.get('/session', async (c) => {
     version: __APP_VERSION__,
     storageMode: settings.storageMode,
     remoteImages: settings.remoteImages,
+    calendarGlobalEnabled: settings.calendarGlobalEnabled === 1,
     user: user && session ? { ...user, mfaPending: session.mfaPending } : null,
   });
 });

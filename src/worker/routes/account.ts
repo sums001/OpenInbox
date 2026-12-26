@@ -24,6 +24,18 @@ export const account = new Hono<AppBindings>();
 account.patch('/', async (c) => {
   const user = currentUser(c);
   const input = await body(c, profileSchema);
+  if (input.preferences && 'startPage' in input.preferences) {
+    const sp = input.preferences.startPage;
+    if (sp !== 'mail' && sp !== 'calendar' && sp !== 'admin') {
+      throw badRequest('Invalid start page.');
+    }
+    if (sp === 'admin' && user.role !== 'owner' && user.role !== 'admin') {
+      throw forbidden('Only admins can choose Admin as their start page.');
+    }
+    if (sp === 'calendar' && (c.get('settings').calendarGlobalEnabled !== 1 || user.calendarEnabled !== true)) {
+      throw badRequest('Enable Calendar before choosing it as your start page.');
+    }
+  }
   const prefs = input.preferences ? JSON.stringify({ ...user.preferences, ...input.preferences }).slice(0, 10_000) : null;
   await run(c.env.DB, 'UPDATE users SET name = COALESCE(?, name), preferences = COALESCE(?, preferences) WHERE id = ?', input.name ?? null, prefs, user.id);
   return c.json({ ok: true });

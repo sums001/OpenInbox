@@ -17,6 +17,7 @@ import { auth } from './routes/auth';
 import { account } from './routes/account';
 import { mail } from './routes/mail';
 import { compose } from './routes/compose';
+import { calendar, calendarPublicIcs } from './routes/calendar';
 import { admin } from './routes/admin';
 import { webhooks } from './routes/webhooks';
 import { devices } from './routes/devices';
@@ -26,10 +27,11 @@ import { relay } from './routes/relay';
 import { bimi } from './routes/bimi';
 import { tracking } from './routes/tracking';
 import { handleMcp } from './routes/mcp';
+import { caldav } from './routes/caldav';
 
-export const app = new Hono<AppBindings>().basePath('/api');
+const apiApp = new Hono<AppBindings>().basePath('/api');
 
-app.onError((err, c) => {
+apiApp.onError((err, c) => {
   if (err instanceof HttpError) {
     if (err.status === 429 && (err.details as { retryAfter?: number })?.retryAfter) {
       c.header('Retry-After', String((err.details as { retryAfter: number }).retryAfter));
@@ -45,10 +47,10 @@ app.onError((err, c) => {
   return c.json({ error: { code: 'internal', message: 'Something went wrong. Check the Worker logs for details.' } }, 500);
 });
 
-app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such API route.' } }, 404));
+apiApp.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such API route.' } }, 404));
 
 // Security headers for every API response.
-app.use('*', async (c, next) => {
+apiApp.use('*', async (c, next) => {
   await next();
   // Drain request bodies a handler didn't read, so the HTTP connection can be reused.
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.raw.body && !c.req.raw.bodyUsed) {
@@ -76,12 +78,12 @@ const apiCors: MiddlewareHandler<AppBindings> = async (c, next) => {
   if (c.req.method === 'OPTIONS') return c.body(null, 204);
   await next();
 };
-app.use('/v1/*', apiCors);
-app.use('/health', apiCors);
-app.use('/devices/pair', apiCors);
-app.use('/devices/pair/*', apiCors);
+apiApp.use('/v1/*', apiCors);
+apiApp.use('/health', apiCors);
+apiApp.use('/devices/pair', apiCors);
+apiApp.use('/devices/pair/*', apiCors);
 
-app.get('/health', (c) => c.json({ ok: true, version: __APP_VERSION__ }));
+apiApp.get('/health', (c) => c.json({ ok: true, version: __APP_VERSION__ }));
 
 async function migrated(env: Env): Promise<void> {
   if (!env.DB) throw new HttpError(500, 'no_database', 'This Worker has no D1 database bound as DB. Redeploy it from its repository so Cloudflare creates one.');
@@ -93,11 +95,11 @@ async function migrated(env: Env): Promise<void> {
   }
 }
 
-app.use('*', csrfProtection);
+apiApp.use('*', csrfProtection);
 
 // Session and the setup gate: until the owner claims the instance, only setup and session
 // endpoints answer.
-app.use('*', async (c, next) => {
+apiApp.use('*', async (c, next) => {
   await migrated(c.env);
   c.set('settings', await loadSettings(c.env.DB));
   const path = c.req.path;
@@ -105,6 +107,11 @@ app.use('*', async (c, next) => {
   if (path.startsWith('/api/webhooks/') || path.startsWith('/api/relay/') || path.startsWith('/api/bimi/') || path.startsWith('/api/t/')) return next();
   // The Inbox API never reads the session cookie; apiKeyAuth sets the user from the key.
   if (path.startsWith('/api/v1/')) {
+    if (!(await isSetupComplete(c.env.DB))) throw new HttpError(409, 'setup_required', 'Finish setup first.');
+    return next();
+  }
+  // Public read-only .ics calendar feeds authenticate only with their cryptographically random share token.
+  if (path.startsWith('/api/calendar/ics/')) {
     if (!(await isSetupComplete(c.env.DB))) throw new HttpError(409, 'setup_required', 'Finish setup first.');
     return next();
   }
@@ -117,33 +124,65 @@ app.use('*', async (c, next) => {
   return next();
 });
 
-app.route('/setup', setup);
-app.route('/auth', auth);
-app.route('/webhooks', webhooks);
-app.route('/devices', devices);
-app.route('/relay', relay);
-app.route('/bimi', bimi);
-app.route('/t', tracking);
+apiApp.route('/setup', setup);
+apiApp.route('/auth', auth);
+apiApp.route('/webhooks', webhooks);
+apiApp.route('/devices', devices);
+apiApp.route('/relay', relay);
+apiApp.route('/bimi', bimi);
+apiApp.route('/t', tracking);
+apiApp.route('/calendar/ics', calendarPublicIcs);
 
-app.use('/v1/*', apiKeyAuth);
+apiApp.use('/v1/*', apiKeyAuth);
 // A phone with admin access: the web app's admin API, without the routes marked webOnly.
-app.use('/v1/admin/*', requireKeyAdmin);
-app.route('/v1/admin', admin);
+apiApp.use('/v1/admin/*', requireKeyAdmin);
+apiApp.route('/v1/admin', admin);
 // MCP for AI agents: each tool call runs as an Inbox API request through this app (routes/mcp.ts).
-app.post('/v1/mcp', (c) => handleMcp(c, async (req) => app.fetch(req, c.env, c.executionCtx)));
-app.get('/v1/mcp', (c) => c.json({ error: { code: 'method_not_allowed', message: 'Send MCP requests with POST.' } }, 405));
-app.route('/v1', api);
+apiApp.post('/v1/mcp', (c) => handleMcp(c, async (req) => apiApp.fetch(req, c.env, c.executionCtx)));
+apiApp.get('/v1/mcp', (c) => c.json({ error: { code: 'method_not_allowed', message: 'Send MCP requests with POST.' } }, 405));
+apiApp.route('/v1', api);
 
 // A forced password change still allows changing the password (and reading the session).
-app.use('/account/*', async (c, next) => {
+apiApp.use('/account/*', async (c, next) => {
   if (c.req.path === '/api/account/password' && c.get('user') && !c.get('session')?.mfaPending) return next();
   return requireUser(c, next);
 });
-app.route('/account', account);
+apiApp.route('/account', account);
 
-app.use('/admin/*', requireUser, requireAdmin);
-app.route('/admin', admin);
+apiApp.use('/admin/*', requireUser, requireAdmin);
+apiApp.route('/admin', admin);
 
-app.use('*', requireUser);
-app.route('/', mail);
-app.route('/', compose);
+apiApp.use('*', requireUser);
+apiApp.route('/calendar', calendar);
+apiApp.route('/', mail);
+apiApp.route('/', compose);
+
+// Dispatch CalDAV probes on / and /principals/* (PROPFIND/OPTIONS/REPORT), /.well-known/caldav, and /api/v1/caldav/*
+// directly (exempt from cookies, CSRF, and Inbox API Bearer middleware). Keep GET/HEAD on static assets.
+export const app = {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const pathname = new URL(req.url).pathname;
+    const isWebdavMethod = req.method === 'PROPFIND' || req.method === 'OPTIONS' || req.method === 'REPORT';
+    const isRootOrPrincipals = pathname === '/' || pathname === '/principals' || pathname.startsWith('/principals/');
+    const isRootOrPrincipalsProbe = isWebdavMethod && isRootOrPrincipals;
+    if (
+      isRootOrPrincipalsProbe ||
+      pathname === '/.well-known/caldav' ||
+      pathname === '/.well-known/caldav/' ||
+      pathname === '/api/v1/caldav' ||
+      pathname.startsWith('/api/v1/caldav/')
+    ) {
+      await migrated(env);
+      const res = await caldav.fetch(req, env, ctx);
+      const headers = new Headers(res.headers);
+      if (!headers.has('X-Content-Type-Options')) headers.set('X-Content-Type-Options', 'nosniff');
+      if (!headers.has('Referrer-Policy')) headers.set('Referrer-Policy', 'no-referrer');
+      if (!headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    }
+    if (isRootOrPrincipals && env.ASSETS) {
+      return env.ASSETS.fetch(req);
+    }
+    return apiApp.fetch(req, env, ctx);
+  },
+};

@@ -636,6 +636,7 @@ admin.get('/settings', async (c) => {
     senderLogos: s.senderLogos,
     tracking: s.tracking,
     autoDomains: s.autoDomains,
+    calendarGlobalEnabled: s.calendarGlobalEnabled === 1,
     appUrl: s.appUrl,
     version: __APP_VERSION__,
     keyRotation: !!c.env.ENCRYPTION_KEY_PREVIOUS,
@@ -653,6 +654,46 @@ admin.patch('/settings', async (c) => {
   if (appUrl && appUrl !== before.appUrl) await updateRelays(c.env, { ...before, appUrl }, appUrl);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'settings.updated', details: input, ip: clientIp(c) });
   return c.json({ ok: true });
+});
+
+admin.post('/calendar/enable', async (c) => {
+  await saveSettings(c.env.DB, { calendarGlobalEnabled: 1 });
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'calendar.enabled_globally', target: 'settings', ip: clientIp(c) });
+  return c.json({ ok: true, calendarGlobalEnabled: true });
+});
+
+admin.post('/calendar/disable', async (c) => {
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM calendar_events'),
+    c.env.DB.prepare('DELETE FROM calendar_shares'),
+    c.env.DB.prepare('DELETE FROM calendar_subscriptions'),
+    c.env.DB.prepare('DELETE FROM calendars'),
+    c.env.DB.prepare('DELETE FROM caldav_passwords'),
+    c.env.DB.prepare('UPDATE users SET calendar_enabled = NULL, caldav_enabled = 0'),
+  ]);
+  await saveSettings(c.env.DB, { calendarGlobalEnabled: 0 });
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'calendar.disabled_globally', target: 'settings', ip: clientIp(c) });
+  return c.json({ ok: true, calendarGlobalEnabled: false });
+});
+
+admin.get('/calendar/stats', async (c) => {
+  const [uRes, cRes, eRes, shRes, subRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE calendar_enabled = 1'),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM calendars'),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM calendar_events'),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM calendar_shares'),
+    c.env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(cached_ics AS BLOB))), 0) AS bytes FROM calendar_subscriptions'),
+  ]);
+  const countOf = (r: D1Result) => Number(((r.results?.[0] as { n?: number } | undefined)?.n) ?? 0);
+  const subRow = subRes.results?.[0] as { n?: number; bytes?: number } | undefined;
+  return c.json({
+    enabledUsers: countOf(uRes),
+    calendars: countOf(cRes),
+    events: countOf(eRes),
+    shares: countOf(shRes),
+    subscriptions: Number(subRow?.n ?? 0),
+    cachedIcsBytes: Number(subRow?.bytes ?? 0),
+  });
 });
 
 // Re-encrypts every stored secret with the current ENCRYPTION_KEY (key rotation step 2 of 3).

@@ -355,3 +355,103 @@ export const pushUnsubscribeSchema = z.object({
   endpoint: z.string().trim().max(1000),
 });
 
+// Calendar --------------------------------------------------------------------------------------
+
+export const hexColorSchema = z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Use a 6-digit hex color like #4f46e5.').transform((v) => v.toLowerCase());
+
+export const calendarCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a calendar name.').max(80),
+  description: z.string().trim().max(500).default(''),
+  color: hexColorSchema.default('#4f46e5'),
+  isDefault: z.boolean().default(false),
+});
+
+export const calendarPatchSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a calendar name.').max(80).optional(),
+  description: z.string().trim().max(500).optional(),
+  color: hexColorSchema.optional(),
+  isDefault: z.boolean().optional(),
+  isVisible: z.boolean().optional(),
+});
+
+export const calendarEventCreateSchema = z
+  .object({
+    calendarId: id,
+    title: z.string().trim().min(1, 'Enter an event title.').max(200),
+    description: z.string().max(10_000).default(''),
+    location: z.string().trim().max(300).default(''),
+    startAt: z.number().int(),
+    endAt: z.number().int(),
+    allDay: z.boolean().default(false),
+    timezone: z.string().trim().min(1).max(100).default('UTC'),
+    rrule: z.string().trim().max(500).nullable().default(null),
+  })
+  .refine((e) => e.endAt >= e.startAt, { message: 'End time must be on or after the start time.', path: ['endAt'] });
+
+export const calendarEventPatchSchema = z
+  .object({
+    calendarId: id.optional(),
+    title: z.string().trim().min(1, 'Enter an event title.').max(200).optional(),
+    description: z.string().max(10_000).optional(),
+    location: z.string().trim().max(300).optional(),
+    startAt: z.number().int().optional(),
+    endAt: z.number().int().optional(),
+    allDay: z.boolean().optional(),
+    timezone: z.string().trim().min(1).max(100).optional(),
+    rrule: z.string().trim().max(500).nullable().optional(),
+    scope: z.enum(['single', 'all']).default('all'),
+    instanceStartAt: z.number().int().optional(),
+  })
+  .refine((e) => (e.startAt !== undefined && e.endAt !== undefined ? e.endAt >= e.startAt : true), {
+    message: 'End time must be on or after the start time.',
+    path: ['endAt'],
+  });
+
+export const calendarShareCreateSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').max(254),
+  permission: z.enum(['read', 'write']).default('read'),
+});
+
+export const calendarSharePatchSchema = z.object({
+  shareId: id.optional(),
+  permission: z.enum(['read', 'write']).optional(),
+  isVisible: z.boolean().optional(),
+  colorOverride: hexColorSchema.nullable().optional(),
+});
+
+export const calendarIcsTokenSchema = z.object({
+  enabled: z.boolean(),
+  regenerate: z.boolean().default(false),
+});
+
+export const calendarSubscriptionCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a subscription name.').max(80),
+  url: z.string().trim().url('Enter a valid .ics URL.').max(2000),
+  color: hexColorSchema.default('#0d9488'),
+});
+
+export const calendarSubscriptionPatchSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a subscription name.').max(80).optional(),
+  color: hexColorSchema.optional(),
+  isVisible: z.boolean().optional(),
+});
+
+export const calendarPreferencesSchema = z.object({
+  weekStart: z.enum(['monday', 'sunday']).optional(),
+  timeFormat: z.enum(['24h', '12h']).optional(),
+});
+
+export const calendarImportIcsSchema = z.object({
+  ics: z.string().min(15, 'File is too short to be a valid .ics calendar.').max(2_100_000, '.ics file exceeds the 2 MB limit.'),
+});
+
+export const caldavToggleSchema = z.object({
+  enabled: z.boolean(),
+});
+
+export const caldavPasswordCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Name this app password, e.g. iPhone Calendar.').max(60),
+  password: z.string().min(1, 'Enter your account password.').max(256),
+});
+
+

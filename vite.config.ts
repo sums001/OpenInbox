@@ -31,6 +31,14 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(version),
   },
+  server: {
+    allowedHosts: true,
+    cors: false,
+  },
+  preview: {
+    allowedHosts: true,
+    cors: false,
+  },
   build: {
     chunkSizeWarningLimit: 900,
   },

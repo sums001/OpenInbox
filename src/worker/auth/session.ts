@@ -25,6 +25,10 @@ interface SessionRow {
   must_change_password: number;
   totp_enabled: number;
   preferences: string;
+  calendar_enabled: number | null;
+  calendar_week_start: string | null;
+  calendar_time_format: string | null;
+  caldav_enabled: number | null;
 }
 
 function secure(c: Context): boolean {
@@ -65,7 +69,8 @@ export async function loadSession(c: Context<AppBindings>): Promise<{ user: Sess
   const id = await sha256Hex(token);
   const row = await c.env.DB.prepare(
     `SELECT s.id, s.user_id, s.mfa_pending, s.expires_at, s.last_seen_at, u.email, u.name, u.role, u.status,
-            u.must_change_password, u.totp_enabled, u.preferences
+            u.must_change_password, u.totp_enabled, u.preferences,
+            u.calendar_enabled, u.calendar_week_start, u.calendar_time_format, u.caldav_enabled
        FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`,
   )
     .bind(id)
@@ -91,6 +96,10 @@ export async function loadSession(c: Context<AppBindings>): Promise<{ user: Sess
       mustChangePassword: !!row.must_change_password,
       totpEnabled: !!row.totp_enabled,
       preferences: parseJson(row.preferences, {}),
+      calendarEnabled: row.calendar_enabled === null || row.calendar_enabled === undefined ? null : row.calendar_enabled === 1,
+      calendarWeekStart: row.calendar_week_start === 'sunday' ? 'sunday' : 'monday',
+      calendarTimeFormat: row.calendar_time_format === '12h' ? '12h' : '24h',
+      caldavEnabled: row.caldav_enabled === 1,
     },
   };
 }

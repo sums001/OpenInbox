@@ -14,6 +14,7 @@ import { AppShell } from './components/layout/AppShell';
 
 // Larger areas load on demand (the mail client pulls in the rich text editor).
 const MailPage = lazy(() => import('./pages/mail/MailPage'));
+const CalendarPage = lazy(() => import('./pages/calendar/CalendarPage'));
 const AdminRoutes = lazy(() => import('./pages/admin/AdminRoutes'));
 const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
 
@@ -67,13 +68,23 @@ export function App() {
   if (user.mfaPending) return <TwoFactorPage />;
   if (user.mustChangePassword) return <ChangePasswordPage forced />;
   const isAdmin = user.role === 'owner' || user.role === 'admin';
-  const startPage = isAdmin && user.preferences?.startPage !== 'mail' ? '/admin' : '/mail';
+  const calendarAvailable = session.calendarGlobalEnabled !== false && user.calendarEnabled === true;
+  const rawStart = user.preferences?.startPage;
+  const startPage =
+    rawStart === 'calendar'
+      ? calendarAvailable ? '/calendar' : '/mail'
+      : rawStart === 'mail'
+        ? '/mail'
+        : isAdmin
+          ? '/admin'
+          : '/mail';
   return (
     <Suspense fallback={<PageSpinner />}>
       <PushSync />
       <Routes>
         <Route element={<AppShell />}>
           <Route path="/mail/*" element={<MailPage />} />
+          <Route path="/calendar/*" element={<CalendarPage />} />
           {isAdmin && <Route path="/admin/*" element={<AdminRoutes />} />}
           <Route path="/settings/*" element={<SettingsPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />

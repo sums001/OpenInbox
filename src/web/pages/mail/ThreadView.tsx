@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Ban,
   CalendarClock,
+  CalendarPlus,
   ChevronDown,
   ChevronUp,
   CircleX,
@@ -43,6 +44,8 @@ import { del, get, post, errorText } from '../../lib/api';
 import { bytes, displayName, formatAddress, fullDate, listDate, timeAgo } from '../../lib/format';
 import { forwardHtml, ownAddresses, quoteHtml, replyFrom, replyRecipients, sentStatus, snoozePresets } from '../../lib/mail';
 import { splitQuoted } from '../../lib/sanitize';
+import { IcsInviteBanner, isIcsAttachment } from './IcsInviteBanner';
+import { MAIL_CREATE_EVENT_NAME } from '../calendar/MailEventComposerHost';
 import { textToSafeHtml } from '../../lib/linkify';
 import { useSession, useUser } from '../../lib/session';
 import { cn, storageGet } from '../../lib/utils';
@@ -123,6 +126,8 @@ export function ThreadView({
   const own = useMemo(() => ownAddresses(mailboxes), [mailboxes]);
   const mailbox = mailboxes.find((m) => m.id === data?.thread.mailboxId);
   const user = useUser();
+  const { data: session } = useSession();
+  const calendarEnabled = session?.calendarGlobalEnabled !== false && user?.calendarEnabled === true;
 
   // Open the latest and unread messages; mark the thread read once shown.
   useEffect(() => {
@@ -226,6 +231,14 @@ export function ThreadView({
   const last = messages[messages.length - 1];
   const inInbox = t.folder === 'inbox' && !t.snoozedUntil;
 
+  const createEventFromThread = () => {
+    const subject = (t.subject || '').trim() || '(no subject)';
+    const threadUrl = `${window.location.origin}/mail/${t.mailboxId}/inbox/${t.id}`;
+    const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const description = `<p>From email: <a href="${esc(threadUrl)}">${esc(subject)}</a></p>`;
+    window.dispatchEvent(new CustomEvent(MAIL_CREATE_EVENT_NAME, { detail: { title: subject, description } }));
+  };
+
   const archiveButton = (cls?: string) =>
     inInbox ? (
       <IconButton label="Archive" shortcut="E" onClick={() => run('archive', {}, 'Archived')} icon={<Archive />} className={cls} />
@@ -310,6 +323,7 @@ export function ThreadView({
           </Menu>
         )}
         {isShared && <AssignMenu assignedTo={t.assignedTo} mailboxId={t.mailboxId} onAssign={(userId) => run('assign', { userId }, userId ? 'Assigned' : 'Unassigned', false)} />}
+        {calendarEnabled && <IconButton label="Create event" onClick={createEventFromThread} icon={<CalendarPlus />} />}
         <div className="flex-1" />
         {nav && nav.total > 1 && (
           <>
@@ -339,6 +353,11 @@ export function ThreadView({
           <MenuItem icon={<Mail />} onClick={() => run('unread', {}, undefined)}>
             Mark unread
           </MenuItem>
+          {calendarEnabled && (
+            <MenuItem icon={<CalendarPlus />} onClick={createEventFromThread}>
+              Create event
+            </MenuItem>
+          )}
           {t.folder === 'spam' ? (
             <MenuItem icon={<ShieldCheck />} onClick={() => run('notspam', {}, 'Moved to Inbox')}>
               Not spam
@@ -1024,6 +1043,11 @@ function MessageItem({
         </dl>
       )}
       <div className="px-4 pt-1.5 pb-5 md:pr-7 md:pl-[68px]">
+        {session?.calendarGlobalEnabled !== false &&
+          session?.user?.calendarEnabled === true &&
+          m.attachments
+            .filter(isIcsAttachment)
+            .map((a) => <IcsInviteBanner key={a.id} attachment={a} />)}
         {m.truncated && (
           <div className="mb-3 flex items-start gap-2.5 rounded-lg bg-surface-2 px-3 py-2.5 text-[12.5px] text-muted">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />

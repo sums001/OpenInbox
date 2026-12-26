@@ -10,6 +10,10 @@ export interface SessionUser {
   mustChangePassword: boolean;
   totpEnabled: boolean;
   preferences: Record<string, unknown>;
+  calendarEnabled: boolean | null;
+  calendarWeekStart: 'monday' | 'sunday';
+  calendarTimeFormat: '24h' | '12h';
+  caldavEnabled: boolean;
 }
 
 export interface SessionInfo {

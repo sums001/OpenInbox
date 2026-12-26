@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Ban, Key, Plus, Settings, X } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowRight, Ban, Calendar, Key, Plus, Settings, X } from 'lucide-react';
 import { del, get, patch, post } from '../../lib/api';
-import { timeAgo } from '../../lib/format';
+import { bytes, timeAgo } from '../../lib/format';
 import { useAction, useInvalidate } from '../../lib/hooks';
+import { useRefreshSession } from '../../lib/session';
 import { Button, IconButton } from '../../components/ui/button';
 import { Field, Input, Select } from '../../components/ui/form';
 import { Alert, Card, CardHeader, PageHeader, PageSpinner, StatusPill } from '../../components/ui/misc';
@@ -20,6 +21,7 @@ interface InstanceSettings {
   senderLogos: 'off' | 'on';
   tracking: 'off' | 'on';
   autoDomains: 'off' | 'on';
+  calendarGlobalEnabled: boolean;
   appUrl: string | null;
   logoUrl: string | null;
   faviconUrl: string | null;
@@ -32,6 +34,7 @@ export function AdminSettingsPage() {
     <div className="flex flex-col gap-5">
       <PageHeader title="Settings" description="Instance-wide behavior, forwarding, blocked senders and maintenance." />
       <GeneralSettings />
+      <CalendarAdminSettings />
       <div className="grid items-start gap-3 lg:grid-cols-2">
         <ForwardingSettings />
         <BlockedSenders />
@@ -383,6 +386,116 @@ function Maintenance() {
         onConfirm={() => run('re', () => post('/admin/reencrypt').then(() => setConfirm(false)), 'Secrets re-encrypted')}
       >
         Every stored secret is decrypted (with either key) and saved again with ENCRYPTION_KEY. Mail isn't affected.
+      </ConfirmDialog>
+    </Card>
+  );
+}
+
+interface CalendarUsageStats {
+  enabledUsers: number;
+  calendars: number;
+  events: number;
+  shares: number;
+  subscriptions: number;
+  cachedIcsBytes: number;
+}
+
+function CalendarAdminSettings() {
+  const settings = useQuery({ queryKey: ['admin', 'settings'], queryFn: () => get<InstanceSettings>('/admin/settings') });
+  const stats = useQuery({ queryKey: ['admin', 'calendar-stats'], queryFn: () => get<CalendarUsageStats>('/admin/calendar/stats') });
+  const invalidate = useInvalidate();
+  const refreshSession = useRefreshSession();
+  const qc = useQueryClient();
+  const { run, busy } = useAction();
+  const [confirmDisable, setConfirmDisable] = useState(false);
+
+  const enabled = settings.data?.calendarGlobalEnabled !== false;
+  const metrics = [
+    { label: 'Enabled users', value: stats.data?.enabledUsers ?? '–' },
+    { label: 'Calendars', value: stats.data?.calendars ?? '–' },
+    { label: 'Events', value: stats.data?.events ?? '–' },
+    { label: 'Subscriptions', value: stats.data?.subscriptions ?? '–' },
+    { label: 'Cached .ics size', value: stats.data ? bytes(stats.data.cachedIcsBytes) : '–' },
+  ];
+
+  return (
+    <Card>
+      <CardHeader
+        icon={<Calendar />}
+        title="Calendar"
+        description="Global kill switch for the native Calendar module across all users and domains."
+        action={<StatusPill tone={enabled ? 'success' : 'neutral'}>{enabled ? 'Enabled' : 'Disabled'}</StatusPill>}
+      />
+      <div className="space-y-4 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <p className="max-w-xl text-[13px] text-muted">
+            {enabled
+              ? 'Calendar is available to users (each user opts in before any calendar data is created). Disabling globally wipes all calendars, events, shares, public .ics links, and subscriptions.'
+              : 'Calendar is disabled for the entire instance and hidden from navigation and account settings. All /api/calendar/* endpoints return 403/404.'}
+          </p>
+          {enabled ? (
+            <Button variant="danger" size="sm" onClick={() => setConfirmDisable(true)}>
+              Disable Calendar globally
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              size="sm"
+              loading={busy === 'enable-cal'}
+              onClick={() =>
+                run(
+                  'enable-cal',
+                  async () => {
+                    await post('/admin/calendar/enable');
+                    invalidate(['admin', 'settings']);
+                    invalidate(['admin', 'calendar-stats']);
+                    await refreshSession();
+                  },
+                  'Calendar enabled globally',
+                )
+              }
+            >
+              Enable Calendar
+            </Button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+          {metrics.map((m) => (
+            <div key={m.label} className="rounded-lg border border-border bg-bg/60 px-3 py-2.5">
+              <div className="text-[11px] font-medium text-faint">{m.label}</div>
+              <div className="mt-0.5 text-[15px] font-semibold tabular-nums text-fg">{m.value}</div>
+            </div>
+          ))}
+        </div>
+        <p className="text-[11.5px] leading-relaxed text-faint">
+          Workers Free Plan guards active: 10 ms CPU budget per request, max 10 external .ics subscriptions per user (1 MB feed limit), non-blocking background feed sync, and 5-minute ETag caching on public .ics links.
+        </p>
+      </div>
+      <ConfirmDialog
+        open={confirmDisable}
+        onClose={() => setConfirmDisable(false)}
+        danger
+        icon={<Calendar />}
+        title="Disable Calendar for every user?"
+        confirmLabel="Disable & wipe all data"
+        loading={busy === 'disable-cal'}
+        onConfirm={() =>
+          run(
+            'disable-cal',
+            async () => {
+              await post('/admin/calendar/disable');
+              qc.removeQueries({ queryKey: ['calendar'] });
+              invalidate(['admin', 'settings']);
+              invalidate(['admin', 'calendar-stats']);
+              await refreshSession();
+              setConfirmDisable(false);
+            },
+            'Calendar disabled globally',
+          )
+        }
+      >
+        This will disable Calendar for every user, invalidate all public .ics links, hide Calendar from navigation and user settings, and permanently delete all calendar data (calendars, events, shares, and .ics subscriptions) from the database. This cannot be undone.
       </ConfirmDialog>
     </Card>
   );

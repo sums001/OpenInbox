@@ -69,6 +69,10 @@ export const apiKeyAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
     mustChangePassword: false,
     totpEnabled: !!row.totp_enabled,
     preferences: parseJson(row.preferences, {}),
+    calendarEnabled: null,
+    calendarWeekStart: 'monday',
+    calendarTimeFormat: '24h',
+    caldavEnabled: false,
   });
   c.set('apiKey', { id: row.id, kind: row.kind === 'device' ? 'device' : 'key', name: row.key_name, scopes: parseJson<ApiScope[]>(row.scopes, []), mailboxIds: parseJson<number[] | null>(row.mailbox_ids, null) });
   return next();
