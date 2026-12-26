@@ -34,6 +34,7 @@ export interface ParsedIcsEvent {
   rrule: string | null;
   exdates: number[];
   recurrenceIdMs?: number | null;
+  organizer: { name: string | null; email: string } | null;
 }
 
 export interface ParsedIcsCalendar {
@@ -313,6 +314,7 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
     rrule: string | null;
     exdates: number[];
     recurrenceIdMs: number | null;
+    organizer: { name: string | null; email: string } | null;
     cancelled: boolean;
   } | null = null;
 
@@ -338,6 +340,7 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
           rrule: null,
           exdates: [],
           recurrenceIdMs: null,
+          organizer: null,
           cancelled: false,
         };
       }
@@ -374,6 +377,7 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
             rrule: cur.rrule,
             exdates: cur.exdates,
             recurrenceIdMs: cur.recurrenceIdMs,
+            organizer: cur.organizer,
           });
         }
         cur = null;
@@ -431,6 +435,15 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
         case 'RECURRENCE-ID': {
           const parsed = parseIcsDateValue(prop.value, prop.params);
           if (parsed) cur.recurrenceIdMs = parsed.ms;
+          break;
+        }
+        case 'ORGANIZER': {
+          const rawEmail = prop.value.trim().replace(/^mailto:/i, '').trim();
+          const rawCn = prop.params.get('CN')?.replace(/^"|"$/g, '').trim();
+          const name = rawCn ? unescapeIcsText(rawCn).trim() || null : null;
+          if (rawEmail || name) {
+            cur.organizer = { name, email: rawEmail };
+          }
           break;
         }
         case 'STATUS':

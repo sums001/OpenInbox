@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  FileUp,
   LogOut,
   MoreHorizontal,
   Palette,
@@ -56,6 +57,7 @@ export function CalendarSidebar({
   events,
   refreshingSubId,
   onNewEvent,
+  onImportIcs,
   onToggleCalendar,
   onNewCalendar,
   onEditCalendar,
@@ -79,6 +81,7 @@ export function CalendarSidebar({
   events: CalendarOccurrence[];
   refreshingSubId?: number | null;
   onNewEvent: () => void;
+  onImportIcs?: () => void;
   onToggleCalendar: (cal: CalendarRecord) => void;
   onNewCalendar: () => void;
   onEditCalendar: (cal: CalendarRecord) => void;
@@ -415,6 +418,22 @@ export function CalendarSidebar({
             </div>
           )}
         </section>
+
+        {onImportIcs && (
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                onClose?.();
+                onImportIcs();
+              }}
+              className="flex h-8 w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 text-[12.5px] font-medium text-muted transition-colors hover:border-border-strong hover:bg-surface-2 hover:text-fg"
+            >
+              <FileUp className="h-3.5 w-3.5 text-faint" />
+              Import .ics file
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

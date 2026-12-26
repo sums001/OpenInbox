@@ -441,4 +441,8 @@ export const calendarPreferencesSchema = z.object({
   timeFormat: z.enum(['24h', '12h']).optional(),
 });
 
+export const calendarImportIcsSchema = z.object({
+  ics: z.string().min(15, 'File is too short to be a valid .ics calendar.').max(2_100_000, '.ics file exceeds the 2 MB limit.'),
+});
+
 

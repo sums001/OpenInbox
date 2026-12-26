@@ -13,6 +13,7 @@ import {
   calendarEventCreateSchema,
   calendarEventPatchSchema,
   calendarIcsTokenSchema,
+  calendarImportIcsSchema,
   calendarPatchSchema,
   calendarPreferencesSchema,
   calendarShareCreateSchema,
@@ -22,7 +23,7 @@ import {
 } from '../../shared/schemas';
 import { ensureDefaultCalendar } from '../services/calendar-provision';
 import { createCalendar, deleteCalendar, getCalendarAccess, getCalendarDtoForUser, listCalendarsForUser, updateCalendar } from '../services/calendars';
-import { createEvent, deleteEvent, listEventsForRange, updateEvent, type EventRow } from '../services/calendar-events';
+import { createEvent, deleteEvent, importIcsIntoCalendar, listEventsForRange, updateEvent, type EventRow } from '../services/calendar-events';
 import { addShare, listShares, removeShare, updateShare } from '../services/calendar-shares';
 import { createSubscription, deleteSubscription, refreshSubscription, updateSubscription } from '../services/calendar-subscriptions';
 
@@ -171,6 +172,13 @@ calendar.delete('/calendars/:id', async (c) => {
   const id = intParam(c, 'id');
   await deleteCalendar(c.env.DB, user.id, id);
   return c.json({ ok: true });
+});
+
+calendar.post('/calendars/:id/import', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const { ics } = await body(c, calendarImportIcsSchema);
+  return c.json(await importIcsIntoCalendar(c.env.DB, user.id, id, ics));
 });
 
 calendar.get('/calendars/:id/shares', async (c) => {

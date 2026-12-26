@@ -47,6 +47,7 @@ import {
 } from './data';
 import { EventFloatingComposer } from './EventFloatingComposer';
 import { AnchoredSurface, DayOverflowPopover, EventPopover, type DraftPreviewData } from './EventPopover';
+import { ImportIcsModal } from './ImportIcsModal';
 import { MonthView } from './MonthView';
 import { ShareCalendarModal } from './ShareCalendarModal';
 import { TimeGridView } from './TimeGridView';
@@ -105,6 +106,7 @@ export default function CalendarPage() {
   const [leavingSharedCal, setLeavingSharedCal] = useState<CalendarRecord | null>(null);
   const [subModal, setSubModal] = useState<{ open: boolean; subscription: CalendarSubscriptionRecord | null }>({ open: false, subscription: null });
   const [deletingSub, setDeletingSub] = useState<CalendarSubscriptionRecord | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   const setView = useCallback((v: CalendarView) => {
     setViewState(v);
@@ -237,14 +239,23 @@ export default function CalendarPage() {
     setPopover({ kind: 'view', event: ev, rect });
   }, []);
 
-  // Support CommandPalette navigation (?new=1) and live event (oi:calendar-new).
+  // Support deep-link ?date=YYYY-MM-DD and CommandPalette ?new=1.
   useEffect(() => {
+    const dateParam = searchParams.get('date');
+    let changed = false;
+    const next = new URLSearchParams(searchParams);
+    if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+      const [y, m, d] = dateParam.split('-').map(Number);
+      setAnchor(new Date(y, (m || 1) - 1, d || 1));
+      next.delete('date');
+      changed = true;
+    }
     if (searchParams.get('new') === '1' && defaultCalendarId) {
       openFloatingComposer();
-      const next = new URLSearchParams(searchParams);
       next.delete('new');
-      setSearchParams(next, { replace: true });
+      changed = true;
     }
+    if (changed) setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, defaultCalendarId, openFloatingComposer]);
 
   useEffect(() => {
@@ -464,6 +475,7 @@ export default function CalendarPage() {
           events={events}
           refreshingSubId={refreshSubscription.isPending ? (refreshSubscription.variables ?? null) : null}
           onNewEvent={() => openFloatingComposer()}
+          onImportIcs={() => setImportOpen(true)}
           onToggleCalendar={(cal) => toggleCalendar.mutate({ id: cal.id, isVisible: !cal.isVisible })}
           onNewCalendar={() => setCalModal({ open: true, calendar: null })}
           onEditCalendar={(cal) => setCalModal({ open: true, calendar: cal })}
@@ -775,6 +787,13 @@ export default function CalendarPage() {
       >
         All events in this calendar will be permanently removed.
       </ConfirmDialog>
+
+      <ImportIcsModal
+        open={importOpen}
+        calendars={calendars}
+        timeFormat={timeFormat}
+        onClose={() => setImportOpen(false)}
+      />
 
       <ShareCalendarModal
         open={!!sharingCal}

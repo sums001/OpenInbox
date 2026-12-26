@@ -24,6 +24,23 @@ export function useCalendars(enabled = true) {
   });
 }
 
+export function useImportIcs() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ calendarId, ics }: { calendarId: number; ics: string }) =>
+      post<{ imported: number; updated: number; total: number }>(`/calendar/calendars/${calendarId}/import`, { ics }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: CALENDAR_KEYS.all });
+      const parts: string[] = [];
+      if (res.imported > 0) parts.push(`Imported ${res.imported} event${res.imported === 1 ? '' : 's'}`);
+      if (res.updated > 0) parts.push(`updated ${res.updated}`);
+      toast.success(parts.length > 0 ? parts.join(', ') : 'Calendar is already up to date');
+    },
+    onError: (e) => toast.error(errorText(e)),
+  });
+}
+
 export function useCalendarEvents(startMs: number, endMs: number, enabled = true) {
   return useQuery({
     queryKey: CALENDAR_KEYS.events(startMs, endMs),

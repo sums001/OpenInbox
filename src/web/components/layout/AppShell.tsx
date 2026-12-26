@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Calendar, Command, Inbox, Keyboard, LayoutGrid, LogOut, Monitor, Moon, Settings, Sun, UserRound } from 'lucide-react';
@@ -12,6 +12,10 @@ import { LogoMark } from '../Logo';
 import { Switch } from '../ui/form';
 import { Dialog, Menu, MenuItem, MenuLabel, MenuSeparator, useToast } from '../ui/overlay';
 import { Avatar, Kbd } from '../ui/misc';
+
+const MailEventComposerHost = lazy(() =>
+  import('../../pages/calendar/MailEventComposerHost').then((m) => ({ default: m.MailEventComposerHost })),
+);
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -147,6 +151,11 @@ export function AppShell() {
       </main>
 
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
+      {session?.calendarGlobalEnabled !== false && user?.calendarEnabled === true && (
+        <Suspense fallback={null}>
+          <MailEventComposerHost />
+        </Suspense>
+      )}
       <Dialog open={help} onClose={() => setHelp(false)} title="Keyboard shortcuts" size="lg">
         <div className="grid gap-x-9 sm:grid-cols-2">
           {SHORTCUTS.map(([keys, label]) => (

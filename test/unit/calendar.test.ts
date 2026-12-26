@@ -399,4 +399,27 @@ describe('Custom RRULE summaries and ICS EXDATE/RECURRENCE-ID', () => {
     expect(master.exdates).toContain(ex1);
     expect(override.title).toBe('Team Sync (Moved)');
   });
+
+  it('parses ORGANIZER CN and mailto address for Mail .ics invites', () => {
+    const invite = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'METHOD:REQUEST',
+      'BEGIN:VEVENT',
+      'UID:invite-1@example.com',
+      'DTSTART:20260601T140000Z',
+      'DTEND:20260601T150000Z',
+      'SUMMARY:Design Review',
+      'LOCATION:Zoom Room 4',
+      'ORGANIZER;CN="Alice Smith":mailto:alice@example.com',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const parsed = parseIcsCalendar(invite);
+    expect(parsed.events).toHaveLength(1);
+    expect(parsed.events[0].organizer).toEqual({ name: 'Alice Smith', email: 'alice@example.com' });
+
+    const bare = invite.replace('ORGANIZER;CN="Alice Smith":mailto:alice@example.com', 'ORGANIZER:MAILTO:host@example.org');
+    expect(parseIcsCalendar(bare).events[0].organizer).toEqual({ name: null, email: 'host@example.org' });
+  });
 });

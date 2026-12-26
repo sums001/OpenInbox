@@ -466,4 +466,49 @@ describe('Calendar API & cross-domain sharing', () => {
     await w.admin.post('/api/admin/calendar/enable');
     expect((await w.admin.get('/api/auth/session')).calendarGlobalEnabled).toBe(true);
   });
+
+  it('imports .ics files in bulk, deduplicates by UID on re-import, and enforces write permissions', async () => {
+    const adminCals = await w.admin.get('/api/calendar/calendars');
+    const calId = adminCals.calendars[0].id as number;
+
+    const icsV1 = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:imp-1@example.com',
+      'DTSTART:20260610T090000Z',
+      'DTEND:20260610T100000Z',
+      'SUMMARY:Kickoff',
+      'LOCATION:Room A',
+      'ORGANIZER;CN="Alice":mailto:alice@example.com',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:imp-2@example.com',
+      'DTSTART;VALUE=DATE:20260612',
+      'DTEND;VALUE=DATE:20260613',
+      'SUMMARY:Company Offsite',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const res1 = await w.admin.post(`/api/calendar/calendars/${calId}/import`, { ics: icsV1 });
+    expect(res1).toEqual({ imported: 2, updated: 0, total: 2 });
+
+    // Re-importing updates existing UIDs without creating duplicates.
+    const icsV2 = icsV1.replace('SUMMARY:Kickoff', 'SUMMARY:Kickoff (Updated)');
+    const res2 = await w.admin.post(`/api/calendar/calendars/${calId}/import`, { ics: icsV2 });
+    expect(res2).toEqual({ imported: 0, updated: 2, total: 2 });
+
+    const rangeEvents = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 5, 1)}&end=${Date.UTC(2026, 5, 30)}`);
+    expect(rangeEvents.events).toHaveLength(2);
+    expect(rangeEvents.events.find((e: { uid: string }) => e.uid === 'imp-1@example.com').title).toBe('Kickoff (Updated)');
+
+    // Read-only share cannot import; write share can.
+    const share = await w.admin.post(`/api/calendar/calendars/${calId}/shares`, { email: w.bobEmail, permission: 'read' });
+    expect(await w.bob.status('POST', `/api/calendar/calendars/${calId}/import`, { ics: icsV1 })).toBe(403);
+    await w.admin.patch(`/api/calendar/calendars/${calId}/shares/${share.id}`, { permission: 'write' });
+    const res3 = await w.bob.post(`/api/calendar/calendars/${calId}/import`, { ics: icsV2 });
+    expect(res3).toEqual({ imported: 0, updated: 2, total: 2 });
+  });
 });

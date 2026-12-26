@@ -6,6 +6,7 @@ import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { expandEventOccurrences, isValidRrule, safeTimeZone } from '../../shared/rrule';
 import { containsHtmlMarkup, sanitizeDescriptionHtml } from '../../shared/html-sanitize';
+import { parseIcsCalendar } from '../../shared/ics';
 import { getCalendarAccess } from './calendars';
 import { listSubscriptionEventsForRange } from './calendar-subscriptions';
 
@@ -432,4 +433,125 @@ export async function deleteEvent(
   // Delete master (cascades child override rows via ON DELETE CASCADE).
   const targetId = existing.recurrence_parent_id ?? existing.id;
   await run(db, 'DELETE FROM calendar_events WHERE id = ?', targetId);
+}
+
+const IMPORT_CHUNK_SIZE = 45;
+const MAX_IMPORT_EVENTS = 2500;
+
+export async function importIcsIntoCalendar(
+  db: D1Database,
+  userId: number,
+  calendarId: number,
+  rawIcs: string,
+): Promise<{ imported: number; updated: number; total: number }> {
+  const { role } = await getCalendarAccess(db, userId, calendarId);
+  if (role !== 'owner' && role !== 'write') {
+    throw forbidden('You only have view access to this calendar.');
+  }
+  if (!/BEGIN:VCALENDAR/i.test(rawIcs)) {
+    throw badRequest('File is not a valid iCalendar (.ics) file.');
+  }
+  const parsed = parseIcsCalendar(rawIcs);
+  if (parsed.events.length === 0) {
+    throw badRequest('No events found in this .ics file.');
+  }
+  if (parsed.events.length > MAX_IMPORT_EVENTS) {
+    throw badRequest(`Cannot import more than ${MAX_IMPORT_EVENTS} events at once.`);
+  }
+
+  // Deduplicate entries inside the uploaded file itself.
+  const mastersByUid = new Map<string, (typeof parsed.events)[number]>();
+  const overridesByKey = new Map<string, (typeof parsed.events)[number]>();
+  for (const ev of parsed.events) {
+    if (ev.recurrenceIdMs != null) {
+      overridesByKey.set(`${ev.uid}::${ev.recurrenceIdMs}`, ev);
+    } else {
+      mastersByUid.set(ev.uid, ev);
+    }
+  }
+
+  const existingMasters = await all<{ id: number; uid: string }>(
+    db,
+    'SELECT id, uid FROM calendar_events WHERE calendar_id = ? AND recurrence_parent_id IS NULL',
+    calendarId,
+  );
+  const existingUidToId = new Map(existingMasters.map((r) => [r.uid, r.id]));
+
+  const now = Date.now();
+  let imported = 0;
+  let updated = 0;
+
+  const masterStmts: D1PreparedStatement[] = [];
+  const masterUidToId = new Map<string, number>(existingUidToId);
+  for (const ev of mastersByUid.values()) {
+    const existingId = existingUidToId.get(ev.uid);
+    const id = existingId ?? newId();
+    if (existingId !== undefined) updated += 1;
+    else {
+      imported += 1;
+      masterUidToId.set(ev.uid, id);
+    }
+    const rrule = ev.rrule && isValidRrule(ev.rrule) ? ev.rrule.trim().replace(/^RRULE:/i, '') : null;
+    const exdatesJson = JSON.stringify([...new Set(ev.exdates)].sort((a, b) => a - b));
+    const description = sanitizeDescription(ev.description);
+    const endAt = Math.max(ev.endAt, ev.startAt);
+    const tz = ev.allDay ? 'UTC' : safeTimeZone(ev.timezone);
+    masterStmts.push(
+      db
+        .prepare(
+          `INSERT INTO calendar_events (id, calendar_id, uid, title, description, location, start_at, end_at, all_day, timezone, rrule, exdates, recurrence_parent_id, recurrence_instance_start, created_by_user_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+           ON CONFLICT (calendar_id, uid) WHERE recurrence_parent_id IS NULL DO UPDATE SET
+             title = excluded.title,
+             description = excluded.description,
+             location = excluded.location,
+             start_at = excluded.start_at,
+             end_at = excluded.end_at,
+             all_day = excluded.all_day,
+             timezone = excluded.timezone,
+             rrule = excluded.rrule,
+             exdates = excluded.exdates,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(id, calendarId, ev.uid, ev.title.slice(0, 200), description.slice(0, 10_000), ev.location.slice(0, 300), ev.startAt, endAt, ev.allDay ? 1 : 0, tz, rrule, exdatesJson, userId, now, now),
+    );
+  }
+
+  for (let i = 0; i < masterStmts.length; i += IMPORT_CHUNK_SIZE) {
+    await db.batch(masterStmts.slice(i, i + IMPORT_CHUNK_SIZE));
+  }
+
+  // Upsert any RECURRENCE-ID overrides whose master exists in this calendar.
+  const overrideStmts: D1PreparedStatement[] = [];
+  for (const ov of overridesByKey.values()) {
+    const parentId = masterUidToId.get(ov.uid);
+    if (parentId === undefined || ov.recurrenceIdMs == null) continue;
+    const description = sanitizeDescription(ov.description);
+    const endAt = Math.max(ov.endAt, ov.startAt);
+    const tz = ov.allDay ? 'UTC' : safeTimeZone(ov.timezone);
+    overrideStmts.push(
+      db
+        .prepare(
+          `INSERT INTO calendar_events (id, calendar_id, uid, title, description, location, start_at, end_at, all_day, timezone, rrule, exdates, recurrence_parent_id, recurrence_instance_start, created_by_user_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '[]', ?, ?, ?, ?, ?)
+           ON CONFLICT (recurrence_parent_id, recurrence_instance_start) WHERE recurrence_parent_id IS NOT NULL DO UPDATE SET
+             title = excluded.title,
+             description = excluded.description,
+             location = excluded.location,
+             start_at = excluded.start_at,
+             end_at = excluded.end_at,
+             all_day = excluded.all_day,
+             timezone = excluded.timezone,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(newId(), calendarId, ov.uid, ov.title.slice(0, 200), description.slice(0, 10_000), ov.location.slice(0, 300), ov.startAt, endAt, ov.allDay ? 1 : 0, tz, parentId, ov.recurrenceIdMs, userId, now, now),
+    );
+  }
+
+  for (let i = 0; i < overrideStmts.length; i += IMPORT_CHUNK_SIZE) {
+    await db.batch(overrideStmts.slice(i, i + IMPORT_CHUNK_SIZE));
+  }
+
+  await run(db, 'UPDATE calendars SET updated_at = ? WHERE id = ?', now, calendarId);
+  return { imported, updated, total: imported + updated };
 }
