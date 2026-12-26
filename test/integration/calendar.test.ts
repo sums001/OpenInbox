@@ -619,65 +619,123 @@ describe('Calendar API & cross-domain sharing', () => {
     expect(await w.eve.status('GET', `/api/calendar/calendars/${calId}/export`)).toBe(404);
   });
 
-  it('serves CalDAV discovery, Basic Auth via email:apiKey, PROPFIND, REPORT, and PUT/GET/DELETE round-trip', async () => {
+  it('serves /api/v1/caldav with opt-in toggle, password-verified app passwords, and Apple Calendar discovery', async () => {
     const enc = new TextEncoder();
     const basic = (email: string, key: string) => ({ Authorization: `Basic ${btoa(`${email}:${key}`)}` });
 
-    // .well-known redirect & OPTIONS DAV headers.
+    // CalDAV is off by default.
+    expect((await w.admin.get('/api/auth/session')).user.caldavEnabled).toBe(false);
+
+    // Wrong account password cannot create a CalDAV app password (403).
+    expect(
+      await w.admin.status('POST', '/api/calendar/caldav/passwords', {
+        name: 'Wrong Pw',
+        password: 'not the right password',
+      }),
+    ).toBe(403);
+
+    // Generate real CalDAV app passwords for admin and bob.
+    const adminCreated = await w.admin.post('/api/calendar/caldav/passwords', {
+      name: 'iPhone Calendar',
+      password: 'correct horse battery',
+    });
+    expect(adminCreated.password).toMatch(/^oical_/);
+    const adminPw = adminCreated.password as string;
+
+    const listed = await w.admin.get('/api/calendar/caldav/passwords');
+    expect(listed.passwords).toHaveLength(1);
+    expect(listed.passwords[0]).toMatchObject({ id: adminCreated.id, name: 'iPhone Calendar', keyPrefix: adminCreated.keyPrefix });
+    expect(listed.passwords[0].password).toBeUndefined();
+    expect(listed.passwords[0].key_hash).toBeUndefined();
+
+    const bobCreated = await w.bob.post('/api/calendar/caldav/passwords', {
+      name: 'Thunderbird',
+      password: 'bob secure pass 123',
+    });
+    const bobPw = bobCreated.password as string;
+
+    // .well-known redirects to /api/v1/caldav/; old /caldav/ returns 404.
     const wk = await w.anon.request('GET', '/.well-known/caldav');
     expect(wk.status).toBe(301);
-    expect(wk.headers.get('location')).toBe('/caldav/');
+    expect(wk.headers.get('location')).toBe('/api/v1/caldav/');
+    expect((await w.anon.request('PROPFIND', '/caldav/')).status).toBe(404);
 
-    const opts = await w.anon.request('OPTIONS', '/caldav/');
-    expect(opts.status).toBe(204);
-    expect(opts.headers.get('dav')).toContain('calendar-access');
+    // OPTIONS returns DAV capabilities both with and without trailing slash.
+    for (const p of ['/api/v1/caldav', '/api/v1/caldav/']) {
+      const opts = await w.anon.request('OPTIONS', p);
+      expect(opts.status).toBe(204);
+      expect(opts.headers.get('dav')).toContain('calendar-access');
+    }
 
-    // Create real API keys for admin and bob.
-    const adminKey = (await w.admin.post('/api/account/api-keys', {
-      password: 'correct horse battery',
-      name: 'Apple Calendar',
-      scopes: ['read'],
-    })).key as string;
-    const bobKey = (await w.bob.post('/api/account/api-keys', {
-      password: 'bob secure pass 123',
-      name: 'Thunderbird',
-      scopes: ['read'],
-    })).key as string;
+    // Valid app password while CalDAV toggle is OFF -> 403.
+    expect((await w.anon.request('PROPFIND', '/api/v1/caldav/', undefined, basic('admin@example.com', adminPw))).status).toBe(403);
+
+    // Enable CalDAV for admin and bob.
+    await w.admin.patch('/api/calendar/caldav', { enabled: true });
+    await w.bob.patch('/api/calendar/caldav', { enabled: true });
+    expect((await w.admin.get('/api/auth/session')).user.caldavEnabled).toBe(true);
+
+    // GET /api/v1/caldav returns 401 without auth, 200 with valid auth.
+    expect((await w.anon.request('GET', '/api/v1/caldav')).status).toBe(401);
+    expect((await w.anon.request('GET', '/api/v1/caldav', undefined, basic('admin@example.com', adminPw))).status).toBe(200);
 
     // Missing / invalid / mismatched-email auth -> 401 + WWW-Authenticate.
     for (const headers of [
       {},
-      basic('admin@example.com', 'oik_invalid_key_0000000000000000000'),
-      basic('bob@workspace.dev', adminKey),
+      basic('admin@example.com', 'oical_invalid_key_0000000000000000000'),
+      basic('bob@workspace.dev', adminPw),
     ] as Record<string, string>[]) {
-      const r = await w.anon.request('PROPFIND', '/caldav/', undefined, headers);
+      const r = await w.anon.request('PROPFIND', '/api/v1/caldav/', undefined, headers);
       expect(r.status).toBe(401);
       expect(r.headers.get('www-authenticate')).toBe('Basic realm="OpenInbox CalDAV"');
     }
 
-    // Principal discovery.
-    const disc = await w.anon.request('PROPFIND', '/caldav/', undefined, { ...basic('ADMIN@example.com', adminKey), Depth: '0' });
-    expect(disc.status).toBe(207);
-    const discXml = await disc.text();
-    expect(discXml).toContain('/caldav/principals/admin%40example.com/');
-    expect(discXml).toContain('/caldav/calendars/admin%40example.com/');
+    // Empty-body PROPFIND discovery (with and without trailing slashes).
+    for (const p of ['/api/v1/caldav', '/api/v1/caldav/']) {
+      const disc = await w.anon.request('PROPFIND', p, undefined, { ...basic('ADMIN@example.com', adminPw), Depth: '0' });
+      expect(disc.status).toBe(207);
+      expect(disc.headers.get('dav')).toContain('calendar-access');
+      const discXml = await disc.text();
+      expect(discXml).toContain('/api/v1/caldav/principals/admin%40example.com/');
+      expect(discXml).toContain('/api/v1/caldav/calendars/admin%40example.com/');
+    }
 
-    // Calendar home listing (Depth: 1).
+    // Principal endpoint accepts both raw @ and encoded %40, with or without trailing slash.
+    for (const p of ['/api/v1/caldav/principals/admin@example.com', '/api/v1/caldav/principals/admin%40example.com/']) {
+      const pr = await w.anon.request('PROPFIND', p, undefined, { ...basic('admin@example.com', adminPw), Depth: '0' });
+      expect(pr.status).toBe(207);
+      const prXml = await pr.text();
+      expect(prXml).toContain('mailto:admin@example.com');
+      expect(prXml).toContain('current-user-privilege-set');
+      expect(prXml).toContain('calendar-home-set');
+    }
+
+    // Calendar home listing (with and without trailing slash).
     const adminCals = await w.admin.get('/api/calendar/calendars');
     const calId = adminCals.calendars[0].id as number;
-    const home = await w.anon.request('PROPFIND', '/caldav/calendars/admin%40example.com/', undefined, {
-      ...basic('admin@example.com', adminKey),
-      Depth: '1',
-    });
-    expect(home.status).toBe(207);
-    const homeXml = await home.text();
-    expect(homeXml).toContain(`/caldav/calendars/admin%40example.com/${calId}/`);
-    expect(homeXml).toContain('ic:calendar-color');
-    expect(homeXml).toContain('cs:getctag');
-    expect(homeXml).toContain('comp name="VEVENT"');
+    for (const p of ['/api/v1/caldav/calendars/admin%40example.com', '/api/v1/caldav/calendars/admin%40example.com/']) {
+      const home = await w.anon.request('PROPFIND', p, undefined, { ...basic('admin@example.com', adminPw), Depth: '1' });
+      expect(home.status).toBe(207);
+      const homeXml = await home.text();
+      expect(homeXml).toContain(`/api/v1/caldav/calendars/admin%40example.com/${calId}/`);
+      expect(homeXml).toContain('ic:calendar-color');
+      expect(homeXml).toContain('cs:getctag');
+      expect(homeXml).toContain('d:sync-token');
+      expect(homeXml).toContain('comp name="VEVENT"');
+    }
+
+    // PROPPATCH on calendar collection returns 207 cleanly.
+    const colPath = `/api/v1/caldav/calendars/admin%40example.com/${calId}/`;
+    const pp = await w.anon.request(
+      'PROPPATCH',
+      colPath,
+      enc.encode('<d:propertyupdate xmlns:d="DAV:" xmlns:ic="http://apple.com/ns/ical/"><d:set><d:prop><ic:calendar-color>#0D9488FF</ic:calendar-color></d:prop></d:set></d:propertyupdate>'),
+      { ...basic('admin@example.com', adminPw), 'Content-Type': 'application/xml' },
+    );
+    expect(pp.status).toBe(207);
 
     // PUT create (201) -> PUT update (204) -> GET (200 + ETag).
-    const itemPath = `/caldav/calendars/admin%40example.com/${calId}/caldav-evt-1.ics`;
+    const itemPath = `${colPath}caldav-evt-1.ics`;
     const icsV1 = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
@@ -693,28 +751,26 @@ describe('Calendar API & cross-domain sharing', () => {
     ].join('\r\n');
 
     const put1 = await w.anon.request('PUT', itemPath, enc.encode(icsV1), {
-      ...basic('admin@example.com', adminKey),
+      ...basic('admin@example.com', adminPw),
       'Content-Type': 'text/calendar; charset=utf-8',
     });
     expect(put1.status).toBe(201);
-    const etag1 = put1.headers.get('etag');
-    expect(etag1).toBeTruthy();
+    expect(put1.headers.get('etag')).toBeTruthy();
 
     const put2 = await w.anon.request('PUT', itemPath, enc.encode(icsV1.replace('CalDAV Created', 'CalDAV Updated')), {
-      ...basic('admin@example.com', adminKey),
+      ...basic('admin@example.com', adminPw),
       'Content-Type': 'text/calendar; charset=utf-8',
     });
     expect(put2.status).toBe(204);
     const etag2 = put2.headers.get('etag');
     expect(etag2).toBeTruthy();
 
-    const got = await w.anon.request('GET', itemPath, undefined, basic('admin@example.com', adminKey));
+    const got = await w.anon.request('GET', itemPath, undefined, basic('admin@example.com', adminPw));
     expect(got.status).toBe(200);
     expect(got.headers.get('etag')).toBe(etag2);
     expect(await got.text()).toContain('SUMMARY:CalDAV Updated');
 
-    // REPORT calendar-query with time-range & calendar-multiget.
-    const colPath = `/caldav/calendars/admin%40example.com/${calId}/`;
+    // REPORT: calendar-query, calendar-multiget, and sync-collection.
     const queryXml = `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
       <d:prop><d:getetag/><c:calendar-data/></d:prop>
       <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">
@@ -722,7 +778,7 @@ describe('Calendar API & cross-domain sharing', () => {
       </c:comp-filter></c:comp-filter></c:filter>
     </c:calendar-query>`;
     const repQ = await w.anon.request('REPORT', colPath, enc.encode(queryXml), {
-      ...basic('admin@example.com', adminKey),
+      ...basic('admin@example.com', adminPw),
       'Content-Type': 'application/xml',
     });
     expect(repQ.status).toBe(207);
@@ -736,7 +792,7 @@ describe('Calendar API & cross-domain sharing', () => {
       <d:href>${colPath}missing.ics</d:href>
     </c:calendar-multiget>`;
     const repM = await w.anon.request('REPORT', colPath, enc.encode(mgXml), {
-      ...basic('admin@example.com', adminKey),
+      ...basic('admin@example.com', adminPw),
       'Content-Type': 'application/xml',
     });
     expect(repM.status).toBe(207);
@@ -744,17 +800,37 @@ describe('Calendar API & cross-domain sharing', () => {
     expect(repMXml).toContain('CalDAV Updated');
     expect(repMXml).toContain('HTTP/1.1 404 Not Found');
 
+    const syncXml = `<d:sync-collection xmlns:d="DAV:"><d:sync-token/><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`;
+    const repS = await w.anon.request('REPORT', colPath, enc.encode(syncXml), {
+      ...basic('admin@example.com', adminPw),
+      'Content-Type': 'application/xml',
+    });
+    expect(repS.status).toBe(207);
+    const repSXml = await repS.text();
+    expect(repSXml).toContain('caldav-evt-1.ics');
+    expect(repSXml).toContain('<d:sync-token>');
+
     // Read-only shared calendar: Bob can GET, cannot PUT or DELETE (403).
     await w.admin.post(`/api/calendar/calendars/${calId}/shares`, { email: w.bobEmail, permission: 'read' });
-    const bobItemPath = `/caldav/calendars/bob%40workspace.dev/${calId}/caldav-evt-1.ics`;
-    expect((await w.anon.request('GET', bobItemPath, undefined, basic(w.bobEmail, bobKey))).status).toBe(200);
+    const bobItemPath = `/api/v1/caldav/calendars/bob%40workspace.dev/${calId}/caldav-evt-1.ics`;
+    expect((await w.anon.request('GET', bobItemPath, undefined, basic(w.bobEmail, bobPw))).status).toBe(200);
     expect(
-      (await w.anon.request('PUT', bobItemPath, enc.encode(icsV1), { ...basic(w.bobEmail, bobKey), 'Content-Type': 'text/calendar' })).status,
+      (await w.anon.request('PUT', bobItemPath, enc.encode(icsV1), { ...basic(w.bobEmail, bobPw), 'Content-Type': 'text/calendar' })).status,
     ).toBe(403);
-    expect((await w.anon.request('DELETE', bobItemPath, undefined, basic(w.bobEmail, bobKey))).status).toBe(403);
+    expect((await w.anon.request('DELETE', bobItemPath, undefined, basic(w.bobEmail, bobPw))).status).toBe(403);
 
     // Owner DELETE (204) -> GET (404).
-    expect((await w.anon.request('DELETE', itemPath, undefined, basic('admin@example.com', adminKey))).status).toBe(204);
-    expect((await w.anon.request('GET', itemPath, undefined, basic('admin@example.com', adminKey))).status).toBe(404);
+    expect((await w.anon.request('DELETE', itemPath, undefined, basic('admin@example.com', adminPw))).status).toBe(204);
+    expect((await w.anon.request('GET', itemPath, undefined, basic('admin@example.com', adminPw))).status).toBe(404);
+
+    // Revoking admin's app password immediately yields 401.
+    await w.admin.del(`/api/calendar/caldav/passwords/${adminCreated.id}`);
+    expect((await w.anon.request('PROPFIND', '/api/v1/caldav/', undefined, basic('admin@example.com', adminPw))).status).toBe(401);
+
+    // Disabling Bob's Calendar purges bob's caldav_passwords and resets caldav_enabled = 0.
+    const bobUserId = (await w.bob.get('/api/auth/session')).user.id as number;
+    await w.bob.post('/api/calendar/disable');
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM caldav_passwords WHERE user_id = ?').bind(bobUserId).first<{ n: number }>())?.n).toBe(0);
+    expect((await env.DB.prepare('SELECT caldav_enabled FROM users WHERE id = ?').bind(bobUserId).first<{ caldav_enabled: number }>())?.caldav_enabled).toBe(0);
   });
 });

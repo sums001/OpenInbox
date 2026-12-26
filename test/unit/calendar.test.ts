@@ -3,7 +3,13 @@ import { escapeIcsText, foldIcsLine, parseIcsCalendar, serializeIcsCalendar } fr
 import { htmlToPlainText, renderEventDescriptionHtml, sanitizeDescriptionHtml } from '../../src/shared/html-sanitize';
 import { expandEventOccurrences, formatRruleSummary, isValidRrule } from '../../src/shared/rrule';
 import { validateSubscriptionUrl } from '../../src/worker/services/ssrf';
-import { escapeXml, multistatusXml, parseCaldavReportXml } from '../../src/shared/caldav-xml';
+import {
+  calendarCollectionResponseXml,
+  escapeXml,
+  multistatusXml,
+  parseCaldavReportXml,
+  principalResponseXml,
+} from '../../src/shared/caldav-xml';
 
 describe('ICS serializer & parser', () => {
   it('serializes valid VCALENDAR/VEVENT with CRLF, escaping, and round-trips cleanly', () => {
@@ -454,19 +460,47 @@ describe('CalDAV XML helpers', () => {
     expect(xml).toContain('Team &amp; &lt;Ops&gt;');
   });
 
-  it('parses calendar-multiget and calendar-query REPORT XML', () => {
+  it('builds Apple Calendar-compatible principal and collection XML with sync tokens', () => {
+    const pXml = principalResponseXml({
+      href: '/api/v1/caldav/principals/alice%40example.com/',
+      principalHref: '/api/v1/caldav/principals/alice%40example.com/',
+      calendarHomeHref: '/api/v1/caldav/calendars/alice%40example.com/',
+      displayName: 'Alice & Co',
+      email: 'alice@example.com',
+    });
+    expect(pXml).toContain('<c:calendar-user-address-set>');
+    expect(pXml).toContain('<d:href>mailto:alice@example.com</d:href>');
+    expect(pXml).toContain('<d:current-user-privilege-set>');
+    expect(pXml).toContain('<d:displayname>Alice &amp; Co</d:displayname>');
+
+    const cXml = calendarCollectionResponseXml({
+      href: '/api/v1/caldav/calendars/alice%40example.com/1/',
+      principalHref: '/api/v1/caldav/principals/alice%40example.com/',
+      name: 'Personal',
+      description: '',
+      color: '#4f46e5',
+      ctag: 'cal-1-100-2-200',
+      canWrite: true,
+    });
+    expect(cXml).toContain('<ic:calendar-color>#4F46E5FF</ic:calendar-color>');
+    expect(cXml).toContain('<cs:getctag>cal-1-100-2-200</cs:getctag>');
+    expect(cXml).toContain('<d:sync-token>http://openinbox.local/ns/sync/cal-1-100-2-200</d:sync-token>');
+    expect(cXml).toContain('<c:comp name="VEVENT"/>');
+  });
+
+  it('parses calendar-multiget, calendar-query, and sync-collection REPORT XML', () => {
     const multiget = `<?xml version="1.0" encoding="utf-8"?>
       <C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
         <D:prop><D:getetag/><C:calendar-data/></D:prop>
-        <D:href>/caldav/calendars/a%40example.com/1/ev-1.ics</D:href>
-        <D:href>/caldav/calendars/a%40example.com/1/ev-2.ics</D:href>
+        <D:href>/api/v1/caldav/calendars/a%40example.com/1/ev-1.ics</D:href>
+        <D:href>/api/v1/caldav/calendars/a%40example.com/1/ev-2.ics</D:href>
       </C:calendar-multiget>`;
     const mg = parseCaldavReportXml(multiget);
     expect(mg.kind).toBe('multiget');
     expect(mg.wantsCalendarData).toBe(true);
     expect(mg.hrefs).toEqual([
-      '/caldav/calendars/a%40example.com/1/ev-1.ics',
-      '/caldav/calendars/a%40example.com/1/ev-2.ics',
+      '/api/v1/caldav/calendars/a%40example.com/1/ev-1.ics',
+      '/api/v1/caldav/calendars/a%40example.com/1/ev-2.ics',
     ]);
 
     const query = `<?xml version="1.0" encoding="utf-8"?>
@@ -487,5 +521,13 @@ describe('CalDAV XML helpers', () => {
       startMs: Date.UTC(2026, 5, 1, 0, 0, 0),
       endMs: Date.UTC(2026, 5, 30, 23, 59, 59),
     });
+
+    const sync = `<?xml version="1.0" encoding="utf-8"?>
+      <d:sync-collection xmlns:d="DAV:">
+        <d:sync-token/>
+        <d:sync-level>1</d:sync-level>
+        <d:prop><d:getetag/></d:prop>
+      </d:sync-collection>`;
+    expect(parseCaldavReportXml(sync).kind).toBe('sync');
   });
 });
