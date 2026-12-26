@@ -511,4 +511,82 @@ describe('Calendar API & cross-domain sharing', () => {
     const res3 = await w.bob.post(`/api/calendar/calendars/${calId}/import`, { ics: icsV2 });
     expect(res3).toEqual({ imported: 0, updated: 2, total: 2 });
   });
+
+  it('supports ETag/304 on public .ics feeds, enforces 10-feed & 1 MB limits, and returns admin usage stats', async () => {
+    const adminCals = await w.admin.get('/api/calendar/calendars');
+    const calId = adminCals.calendars[0].id as number;
+    const enabled = await w.admin.post(`/api/calendar/calendars/${calId}/ics`, { enabled: true });
+    const feedPath = `/api/calendar/ics/${enabled.icsShareToken}`;
+
+    const r1 = await w.anon.request('GET', feedPath);
+    expect(r1.status).toBe(200);
+    expect(r1.headers.get('cache-control')).toBe('public, max-age=300');
+    const etag1 = r1.headers.get('etag');
+    expect(etag1).toBeTruthy();
+
+    // Matching If-None-Match returns 304 Not Modified without body.
+    const r304 = await w.anon.request('GET', feedPath, undefined, { 'If-None-Match': etag1! });
+    expect(r304.status).toBe(304);
+    expect(r304.headers.get('etag')).toBe(etag1);
+    expect(await r304.text()).toBe('');
+
+    // Creating an event changes the ETag.
+    await w.admin.post('/api/calendar/events', {
+      calendarId: calId,
+      title: 'ETag Bust',
+      startAt: Date.UTC(2026, 7, 1, 10, 0, 0),
+      endAt: Date.UTC(2026, 7, 1, 11, 0, 0),
+      allDay: false,
+      timezone: 'UTC',
+    });
+    const r2 = await w.anon.request('GET', feedPath, undefined, { 'If-None-Match': etag1! });
+    expect(r2.status).toBe(200);
+    expect(r2.headers.get('etag')).not.toBe(etag1);
+
+    // 1 MB limit on external .ics subscriptions.
+    const origFetch = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://ics.example.org/huge.ics') {
+        return new Response('BEGIN:VCALENDAR\r\n' + 'X'.repeat(1_100_000) + '\r\nEND:VCALENDAR', {
+          status: 200,
+          headers: { 'Content-Type': 'text/calendar' },
+        });
+      }
+      return origFetch(input as RequestInfo, init);
+    });
+    const hugeSub = await w.admin.post('/api/calendar/subscriptions', {
+      name: 'Too Big',
+      url: 'https://ics.example.org/huge.ics',
+      color: '#dc2626',
+    });
+    expect(hugeSub.lastError).toContain('1 MB');
+    spy.mockRestore();
+
+    // Enforce max 10 subscriptions per user (1 already created above; insert 9 more directly).
+    const now = Date.now();
+    await env.DB.batch(
+      Array.from({ length: 9 }, (_, i) =>
+        env.DB.prepare(
+          `INSERT INTO calendar_subscriptions (id, user_id, name, url, color, is_visible, last_synced_at, last_error, cached_ics, created_at, updated_at)
+           VALUES (?, ?, ?, ?, '#0d9488', 1, ?, NULL, '[]', ?, ?)`,
+        ).bind(980000 + i, adminCals.calendars[0].ownerUserId, `Sub ${i}`, `https://ics.example.org/s${i}.ics`, now, now, now),
+      ),
+    );
+    expect(
+      await w.admin.status('POST', '/api/calendar/subscriptions', {
+        name: 'Eleventh',
+        url: 'https://ics.example.org/s11.ics',
+        color: '#0d9488',
+      }),
+    ).toBe(400);
+
+    // Admin usage stats return accurate live counts.
+    const stats = await w.admin.get('/api/admin/calendar/stats');
+    expect(stats.enabledUsers).toBe(3);
+    expect(stats.calendars).toBe(3);
+    expect(stats.events).toBe(1);
+    expect(stats.subscriptions).toBe(10);
+    expect(typeof stats.cachedIcsBytes).toBe('number');
+  });
 });

@@ -86,6 +86,7 @@ export async function listEventsForRange(
   userId: number,
   startMs: number,
   endMs: number,
+  executionCtx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<EventOccurrenceDto[]> {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     throw badRequest('Provide a valid start and end range with end after start.');
@@ -171,7 +172,7 @@ export async function listEventsForRange(
       });
     }
   }
-  const subEvents = await listSubscriptionEventsForRange(db, userId, startMs, endMs);
+  const subEvents = await listSubscriptionEventsForRange(db, userId, startMs, endMs, executionCtx);
   out.push(...subEvents);
   return out.sort((a, b) => a.startAt - b.startAt);
 }

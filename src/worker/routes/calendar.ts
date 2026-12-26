@@ -46,12 +46,42 @@ calendarPublicIcs.get('/:token', async (c) => {
   if (settings.calendarGlobalEnabled !== 1) throw notFound('Calendar feed not found.');
   const token = c.req.param('token').replace(/\.ics$/i, '');
   if (!/^[A-Za-z0-9_-]{24,128}$/.test(token)) throw notFound('Calendar feed not found.');
-  const cal = await first<{ id: number; name: string; description: string }>(
+  const cal = await first<{
+    id: number;
+    name: string;
+    description: string;
+    updated_at: number;
+    event_count: number;
+    max_event_updated_at: number;
+  }>(
     c.env.DB,
-    'SELECT id, name, description FROM calendars WHERE ics_share_token = ? AND ics_share_enabled = 1 LIMIT 1',
+    `SELECT c.id, c.name, c.description, c.updated_at,
+            (SELECT COUNT(*) FROM calendar_events e WHERE e.calendar_id = c.id) AS event_count,
+            (SELECT COALESCE(MAX(e.updated_at), 0) FROM calendar_events e WHERE e.calendar_id = c.id) AS max_event_updated_at
+     FROM calendars c
+     WHERE c.ics_share_token = ? AND c.ics_share_enabled = 1
+     LIMIT 1`,
     token,
   );
   if (!cal) throw notFound('Calendar feed not found.');
+  const etag = `"cal-${cal.id}-${cal.updated_at}-${cal.event_count}-${cal.max_event_updated_at}"`;
+  const inm = c.req.header('if-none-match');
+  if (
+    inm &&
+    (inm.trim() === '*' ||
+      inm
+        .split(',')
+        .map((s) => s.trim().replace(/^W\//i, ''))
+        .includes(etag))
+  ) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        'Cache-Control': 'public, max-age=300',
+      },
+    });
+  }
   const rows = await all<EventRow>(
     c.env.DB,
     'SELECT * FROM calendar_events WHERE calendar_id = ? ORDER BY start_at ASC',
@@ -87,7 +117,8 @@ calendarPublicIcs.get('/:token', async (c) => {
     headers: {
       'Content-Type': 'text/calendar; charset=utf-8',
       'Content-Disposition': 'inline; filename="calendar.ics"',
-      'Cache-Control': 'private, no-cache',
+      'Cache-Control': 'public, max-age=300',
+      ETag: etag,
     },
   });
 });
@@ -276,7 +307,7 @@ calendar.get('/events', async (c) => {
   const user = currentUser(c);
   const startMs = parseTimeQuery(c.req.query('start'), 'start');
   const endMs = parseTimeQuery(c.req.query('end'), 'end');
-  const events = await listEventsForRange(c.env.DB, user.id, startMs, endMs);
+  const events = await listEventsForRange(c.env.DB, user.id, startMs, endMs, c.executionCtx);
   return c.json({ events });
 });
 

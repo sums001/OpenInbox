@@ -32,7 +32,8 @@ export interface ExpandedOccurrence {
 }
 
 const MS_DAY = 86_400_000;
-const MAX_STEPS = 2500;
+const MAX_STEPS = 750;
+const MAX_OCCURRENCES = 400;
 const WEEKDAY_MAP: Record<string, number> = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
 const VALID_FREQS = new Set<RruleFreq>(['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']);
 
@@ -297,6 +298,7 @@ export function expandEventOccurrences(
     const end = effectiveEnd(candMs);
     if (candMs < rangeEndMs && end > rangeStartMs) {
       results.push({ startAt: candMs, endAt: end });
+      if (results.length >= MAX_OCCURRENCES) return false;
     }
     if (rule.count !== null && emitted >= rule.count) return false;
     return candMs <= rangeEndMs;

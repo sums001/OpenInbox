@@ -3,8 +3,8 @@ import { badRequest } from '../lib/errors';
 import { readLimited } from './sender-logos';
 
 const MAX_REDIRECTS = 3;
-const FETCH_TIMEOUT_MS = 8_000;
-const MAX_ICS_BYTES = 2 * 1024 * 1024; // 2 MB
+const FETCH_TIMEOUT_MS = 5_000;
+export const MAX_ICS_BYTES = 1 * 1024 * 1024; // 1 MB
 
 const BLOCKED_HOSTNAMES = new Set(['localhost', 'metadata.google.internal', 'metadata']);
 const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
@@ -127,7 +127,7 @@ export function validateSubscriptionUrl(rawUrl: string): URL {
 }
 
 // Fetches an external .ics feed safely: validates every redirect hop against SSRF rules,
-// enforces timeout, caps body size at 2 MB, and checks for VCALENDAR marker.
+// enforces timeout, caps body size at 1 MB, and checks for VCALENDAR marker.
 export async function fetchSafeIcs(rawUrl: string): Promise<string> {
   let current = validateSubscriptionUrl(rawUrl);
 
@@ -156,7 +156,7 @@ export async function fetchSafeIcs(rawUrl: string): Promise<string> {
 
     const body = await readLimited(res, MAX_ICS_BYTES);
     if (body === null) {
-      throw new Error('Feed exceeds the 2 MB size limit.');
+      throw new Error('Feed exceeds the 1 MB size limit.');
     }
     if (!/BEGIN:VCALENDAR/i.test(body)) {
       throw new Error('URL did not return a valid iCalendar (.ics) feed.');

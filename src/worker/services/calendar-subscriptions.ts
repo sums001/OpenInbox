@@ -1,6 +1,6 @@
 // External .ics feed subscriptions with SSRF-safe fetching, caching TTL, and graceful error handling.
 import { all, first, run } from '../db/db';
-import { errorMessage, notFound } from '../lib/errors';
+import { badRequest, errorMessage, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { parseIcsCalendar, type ParsedIcsEvent } from '../../shared/ics';
@@ -10,7 +10,7 @@ import type { EventOccurrenceDto } from './calendar-events';
 import { fetchSafeIcs, validateSubscriptionUrl } from './ssrf';
 
 export const SUBSCRIPTION_TTL_MS = 20 * 60 * 1000; // 20 minutes
-const MAX_AUTO_REFRESH = 5;
+export const MAX_SUBSCRIPTIONS_PER_USER = 10;
 
 interface SubscriptionRow {
   id: number;
@@ -76,6 +76,10 @@ export async function createSubscription(
   input: { name: string; url: string; color: string },
 ): Promise<CalendarSubscriptionDto> {
   const validUrl = validateSubscriptionUrl(input.url).toString();
+  const countRow = await first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM calendar_subscriptions WHERE user_id = ?', userId);
+  if ((countRow?.n ?? 0) >= MAX_SUBSCRIPTIONS_PER_USER) {
+    throw badRequest(`You can subscribe to at most ${MAX_SUBSCRIPTIONS_PER_USER} external .ics feeds.`);
+  }
   const id = newId();
   const now = Date.now();
   await run(
@@ -134,6 +138,7 @@ export async function listSubscriptionEventsForRange(
   userId: number,
   startMs: number,
   endMs: number,
+  executionCtx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<EventOccurrenceDto[]> {
   const rows = await all<SubscriptionRow>(
     db,
@@ -142,17 +147,18 @@ export async function listSubscriptionEventsForRange(
   );
   if (rows.length === 0) return [];
 
+  // Never block GET /api/calendar/events on external HTTP fetches. Serve cached events immediately
+  // and refresh at most 1 oldest stale feed asynchronously via executionCtx.waitUntil().
   const now = Date.now();
-  const stale = rows.filter((r) => !r.last_synced_at || now - r.last_synced_at > SUBSCRIPTION_TTL_MS).slice(0, MAX_AUTO_REFRESH);
-  const refreshedMap = new Map<number, SubscriptionRow>();
-  if (stale.length > 0) {
-    const refreshed = await Promise.all(stale.map((r) => syncRow(db, r)));
-    for (const r of refreshed) refreshedMap.set(r.id, r);
+  const oldestStale = rows
+    .filter((r) => !r.last_synced_at || now - r.last_synced_at > SUBSCRIPTION_TTL_MS)
+    .sort((a, b) => (a.last_synced_at ?? 0) - (b.last_synced_at ?? 0))[0];
+  if (oldestStale && executionCtx) {
+    executionCtx.waitUntil(syncRow(db, oldestStale).then(() => undefined, () => undefined));
   }
 
   const out: EventOccurrenceDto[] = [];
-  for (const original of rows) {
-    const sub = refreshedMap.get(original.id) ?? original;
+  for (const sub of rows) {
     const events = parseJson<ParsedIcsEvent[]>(sub.cached_ics ?? '[]', []);
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];

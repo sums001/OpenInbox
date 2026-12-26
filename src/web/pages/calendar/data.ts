@@ -19,7 +19,7 @@ export function useCalendars(enabled = true) {
   return useQuery({
     queryKey: CALENDAR_KEYS.calendars,
     queryFn: ({ signal }) => get<CalendarsResponse>('/calendar/calendars', signal),
-    staleTime: 30_000,
+    staleTime: 2 * 60_000,
     enabled,
   });
 }
@@ -47,7 +47,7 @@ export function useCalendarEvents(startMs: number, endMs: number, enabled = true
     queryFn: ({ signal }) =>
       get<{ events: CalendarOccurrence[] }>(`/calendar/events?start=${encodeURIComponent(String(startMs))}&end=${encodeURIComponent(String(endMs))}`, signal),
     placeholderData: keepPreviousData,
-    staleTime: 15_000,
+    staleTime: 60_000,
     enabled,
   });
 }

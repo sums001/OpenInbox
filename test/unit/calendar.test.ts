@@ -422,4 +422,24 @@ describe('Custom RRULE summaries and ICS EXDATE/RECURRENCE-ID', () => {
     const bare = invite.replace('ORGANIZER;CN="Alice Smith":mailto:alice@example.com', 'ORGANIZER:MAILTO:host@example.org');
     expect(parseIcsCalendar(bare).events[0].organizer).toEqual({ name: null, email: 'host@example.org' });
   });
+
+  it('fast-forwards 10-year-old daily rule and caps extreme ranges at 400 occurrences', () => {
+    const tenYearsAgo = Date.UTC(2016, 0, 1, 9, 0, 0);
+    const weekStart = Date.UTC(2026, 4, 1, 0, 0, 0);
+    const weekEnd = Date.UTC(2026, 4, 8, 0, 0, 0);
+    const occs = expandEventOccurrences(
+      { startAt: tenYearsAgo, endAt: tenYearsAgo + 3_600_000, allDay: false, timezone: 'UTC', rrule: 'FREQ=DAILY' },
+      weekStart,
+      weekEnd,
+    );
+    expect(occs).toHaveLength(7);
+    expect(occs[0].startAt).toBe(Date.UTC(2026, 4, 1, 9, 0, 0));
+
+    const huge = expandEventOccurrences(
+      { startAt: Date.UTC(2026, 0, 1, 9, 0, 0), endAt: Date.UTC(2026, 0, 1, 10, 0, 0), allDay: false, timezone: 'UTC', rrule: 'FREQ=DAILY' },
+      Date.UTC(2026, 0, 1),
+      Date.UTC(2028, 0, 1),
+    );
+    expect(huge).toHaveLength(400);
+  });
 });

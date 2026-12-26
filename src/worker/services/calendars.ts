@@ -125,21 +125,29 @@ export async function listCalendarsForUser(
   db: D1Database,
   userId: number,
 ): Promise<{ calendars: CalendarDto[]; subscriptions: CalendarSubscriptionDto[] }> {
-  const rows = await all<CalendarJoinRow>(
-    db,
-    `SELECT c.*, u.email AS owner_email, u.name AS owner_name,
-            s.permission AS share_permission, s.color_override AS share_color, s.is_visible AS share_visible
-     FROM calendars c
-     JOIN users u ON u.id = c.owner_user_id
-     LEFT JOIN calendar_shares s ON s.calendar_id = c.id AND s.shared_with_user_id = ?
-     WHERE c.owner_user_id = ? OR s.shared_with_user_id = ?
-     ORDER BY (c.owner_user_id = ?) DESC, c.is_default DESC, c.created_at ASC`,
-    userId,
-    userId,
-    userId,
-    userId,
-  );
-  const subRows = await all<{
+  const [calRes, subRes] = await db.batch([
+    db
+      .prepare(
+        `SELECT c.*, u.email AS owner_email, u.name AS owner_name,
+                s.permission AS share_permission, s.color_override AS share_color, s.is_visible AS share_visible
+         FROM calendars c
+         JOIN users u ON u.id = c.owner_user_id
+         LEFT JOIN calendar_shares s ON s.calendar_id = c.id AND s.shared_with_user_id = ?
+         WHERE c.owner_user_id = ? OR s.shared_with_user_id = ?
+         ORDER BY (c.owner_user_id = ?) DESC, c.is_default DESC, c.created_at ASC`,
+      )
+      .bind(userId, userId, userId, userId),
+    db
+      .prepare(
+        `SELECT id, name, url, color, is_visible, last_synced_at, last_error, created_at, updated_at
+         FROM calendar_subscriptions
+         WHERE user_id = ?
+         ORDER BY created_at ASC`,
+      )
+      .bind(userId),
+  ]);
+  const rows = (calRes.results ?? []) as CalendarJoinRow[];
+  const subRows = (subRes.results ?? []) as {
     id: number;
     name: string;
     url: string;
@@ -149,14 +157,7 @@ export async function listCalendarsForUser(
     last_error: string | null;
     created_at: number;
     updated_at: number;
-  }>(
-    db,
-    `SELECT id, name, url, color, is_visible, last_synced_at, last_error, created_at, updated_at
-     FROM calendar_subscriptions
-     WHERE user_id = ?
-     ORDER BY created_at ASC`,
-    userId,
-  );
+  }[];
   return {
     calendars: rows.map((r) => toDto(r, userId)),
     subscriptions: subRows.map((s) => ({
