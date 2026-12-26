@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
+import { NavLink } from 'react-router';
 import {
   AlertTriangle,
   CalendarPlus,
   Check,
   ChevronLeft,
   ChevronRight,
-  FileUp,
   LogOut,
   MoreHorizontal,
   Palette,
   Pencil,
   Plus,
   RefreshCw,
+  Settings,
   Share2,
   Star,
   Trash2,
@@ -20,6 +21,7 @@ import {
 import { cn } from '../../lib/utils';
 import { LogoMark } from '../../components/Logo';
 import { useSession } from '../../lib/session';
+import { Avatar } from '../../components/ui/misc';
 import { Menu, MenuItem, MenuSeparator } from '../../components/ui/overlay';
 import { Tooltip } from '../../components/ui/tooltip';
 import { eventOccursOnDay, getMonthGridDays, getWeekdayLabels, isSameDayLocal, isTodayLocal, type WeekStart } from './date-utils';
@@ -57,7 +59,6 @@ export function CalendarSidebar({
   events,
   refreshingSubId,
   onNewEvent,
-  onImportIcs,
   onToggleCalendar,
   onNewCalendar,
   onEditCalendar,
@@ -81,7 +82,6 @@ export function CalendarSidebar({
   events: CalendarOccurrence[];
   refreshingSubId?: number | null;
   onNewEvent: () => void;
-  onImportIcs?: () => void;
   onToggleCalendar: (cal: CalendarRecord) => void;
   onNewCalendar: () => void;
   onEditCalendar: (cal: CalendarRecord) => void;
@@ -98,6 +98,7 @@ export function CalendarSidebar({
   onClose?: () => void;
 }) {
   const { data: session } = useSession();
+  const user = session?.user;
   const [miniMonth, setMiniMonth] = useState(() => new Date(activeDate.getFullYear(), activeDate.getMonth(), 1));
 
   useEffect(() => {
@@ -140,7 +141,7 @@ export function CalendarSidebar({
         </button>
       </div>
 
-      <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pt-2 pb-[max(env(safe-area-inset-bottom),16px)]">
+      <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pt-2 pb-3">
         {/* Mini Month Picker */}
         <section aria-label="Mini calendar">
           <div className="mb-2 flex items-center justify-between px-1">
@@ -418,22 +419,21 @@ export function CalendarSidebar({
             </div>
           )}
         </section>
-
-        {onImportIcs && (
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                onClose?.();
-                onImportIcs();
-              }}
-              className="flex h-8 w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 text-[12.5px] font-medium text-muted transition-colors hover:border-border-strong hover:bg-surface-2 hover:text-fg"
-            >
-              <FileUp className="h-3.5 w-3.5 text-faint" />
-              Import .ics file
-            </button>
-          </div>
-        )}
+      </div>
+      <div className="hidden border-t border-border p-2 md:block">
+        <NavLink to="/settings/calendar" onClick={onClose} className="flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] text-muted hover:bg-surface-2 hover:text-fg">
+          <Settings className="h-[15px] w-[15px] text-faint" /> Settings
+        </NavLink>
+      </div>
+      <div className="flex items-center gap-2.5 border-t border-border px-3 pt-2.5 pb-[max(env(safe-area-inset-bottom),12px)] md:hidden">
+        <Avatar name={user?.name ?? ''} address={user?.email ?? ''} size={32} />
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="truncate text-[13.5px] font-semibold">{user?.name}</div>
+          <div className="truncate text-xs text-muted">{user?.email}</div>
+        </div>
+        <NavLink to="/settings/calendar" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-surface-2" aria-label="Settings">
+          <Settings className="h-[18px] w-[18px]" />
+        </NavLink>
       </div>
     </div>
   );

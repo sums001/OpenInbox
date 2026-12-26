@@ -129,6 +129,11 @@ export function AppShell() {
           <MenuItem icon={<Settings />} onClick={() => navigate('/settings/signature')}>
             Mail settings
           </MenuItem>
+          {showCalendar && (
+            <MenuItem icon={<Calendar />} onClick={() => navigate('/settings/calendar')}>
+              Calendar settings
+            </MenuItem>
+          )}
           <MenuItem icon={<Keyboard />} onClick={() => setHelp(true)} hint={<Kbd>?</Kbd>}>
             Keyboard shortcuts
           </MenuItem>

@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { renderSVG } from 'uqr';
 import { Bell, Calendar, Inbox, KeyRound, Laptop, LayoutGrid, Monitor, Moon, Shield, Smartphone, Sun, Trash } from 'lucide-react';
 import { del, get, patch, post, errorText } from '../../lib/api';
 import { timeAgo } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
-import { useRefreshSession, useUser } from '../../lib/session';
+import { useRefreshSession, useSession, useUser } from '../../lib/session';
 import { useTheme } from '../../lib/theme';
 import { storageGet, storageSet } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { Field, Input, PasswordInput, SegmentedControl, Switch } from '../../components/ui/form';
 import { Alert, Badge, Card, CardHeader, CopyButton, PageHeader } from '../../components/ui/misc';
-import { ConfirmDialog, Dialog, useToast } from '../../components/ui/overlay';
+import { Dialog, useToast } from '../../components/ui/overlay';
 import { PasswordStrength } from '../../components/PasswordStrength';
 import {
   getCurrentPushSubscription,
@@ -90,12 +90,35 @@ function Profile() {
 }
 
 function StartPage() {
+  const { data: session } = useSession();
   const user = useUser();
   const refresh = useRefreshSession();
   const { run, busy } = useAction();
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
-  if (!isAdmin) return null;
-  const value: 'admin' | 'mail' = user?.preferences?.startPage === 'mail' ? 'mail' : 'admin';
+  const calendarAvailable = session?.calendarGlobalEnabled !== false && user?.calendarEnabled === true;
+
+  const options: { value: 'admin' | 'mail' | 'calendar'; label: React.ReactNode }[] = [];
+  if (isAdmin) {
+    options.push({ value: 'admin', label: <span className="flex items-center gap-1.5"><LayoutGrid className="h-3.5 w-3.5" />Admin</span> });
+  }
+  options.push({ value: 'mail', label: <span className="flex items-center gap-1.5"><Inbox className="h-3.5 w-3.5" />Mail</span> });
+  if (calendarAvailable) {
+    options.push({ value: 'calendar', label: <span className="flex items-center gap-1.5"><Calendar className="h-3.5 w-3.5" />Calendar</span> });
+  }
+
+  if (options.length <= 1) return null;
+
+  const raw = user?.preferences?.startPage;
+  const value: 'admin' | 'mail' | 'calendar' =
+    raw === 'calendar'
+      ? calendarAvailable ? 'calendar' : 'mail'
+      : raw === 'mail'
+        ? 'mail'
+        : isAdmin
+          ? 'admin'
+          : 'mail';
+  const label = value === 'mail' ? 'Mail (/mail/all/inbox)' : value === 'calendar' ? 'Calendar (/calendar)' : 'Admin (/admin)';
+
   return (
     <Card>
       <CardHeader title="Start page" description="Where OpenInbox opens when you sign in or visit the home address." />
@@ -108,13 +131,10 @@ function StartPage() {
                 if (startPage === value || busy) return;
                 run('start-page', () => patch('/account', { preferences: { startPage } }).then(refresh), 'Saved');
               }}
-              options={[
-                { value: 'admin', label: <span className="flex items-center gap-1.5"><LayoutGrid className="h-3.5 w-3.5" />Admin</span> },
-                { value: 'mail', label: <span className="flex items-center gap-1.5"><Inbox className="h-3.5 w-3.5" />Mail</span> },
-              ]}
+              options={options}
             />
             <span className="text-xs text-muted">
-              Currently opens on <span className="font-medium text-fg">{value === 'mail' ? 'Mail (/mail/all/inbox)' : 'Admin (/admin)'}</span>
+              Currently opens on <span className="font-medium text-fg">{label}</span>
             </span>
           </div>
         </Field>
@@ -478,140 +498,5 @@ function Sessions() {
         ))}
       </div>
     </Card>
-  );
-}
-
-export function CalendarUserSettings() {
-  const user = useUser();
-  const refresh = useRefreshSession();
-  const qc = useQueryClient();
-  const { run, busy } = useAction();
-  const [confirmDisable, setConfirmDisable] = useState(false);
-
-  const enabled = user?.calendarEnabled === true;
-  const weekStart: 'monday' | 'sunday' = user?.calendarWeekStart === 'sunday' ? 'sunday' : 'monday';
-  const timeFormat: '24h' | '12h' = user?.calendarTimeFormat === '12h' ? '12h' : '24h';
-
-  return (
-    <div className="space-y-6">
-      <PageHeader title="Calendar" description="Display preferences and Calendar data for your account." />
-      {!enabled ? (
-        <Card>
-          <CardHeader
-            icon={<Calendar />}
-            title="Calendar is disabled"
-            description="No calendars, events, shares, or .ics subscriptions are stored for your account."
-          />
-          <div className="flex items-center justify-between gap-4 p-5">
-            <p className="text-[13px] text-muted">
-              Re-enable Calendar anytime to create a fresh Personal calendar and show the Calendar tab in navigation.
-            </p>
-            <Button
-              variant="primary"
-              loading={busy === 'enable'}
-              onClick={() =>
-                run(
-                  'enable',
-                  async () => {
-                    await post('/calendar/enable');
-                    await refresh();
-                  },
-                  'Calendar enabled',
-                )
-              }
-            >
-              Enable Calendar
-            </Button>
-          </div>
-        </Card>
-      ) : (
-        <>
-          <Card>
-            <CardHeader title="Display preferences" description="Applied across Month view, Week view, Day view, Agenda, and the mini calendar." />
-            <div className="space-y-5 p-5">
-              <Field label="Start week on">
-                <SegmentedControl
-                  value={weekStart}
-                  onChange={(next) => {
-                    if (next === weekStart || busy) return;
-                    run(
-                      'week-start',
-                      async () => {
-                        await patch('/calendar/preferences', { weekStart: next });
-                        await refresh();
-                      },
-                      'Week start updated',
-                    );
-                  }}
-                  options={[
-                    { value: 'monday', label: 'Monday' },
-                    { value: 'sunday', label: 'Sunday' },
-                  ]}
-                />
-              </Field>
-              <Field label="Time format">
-                <SegmentedControl
-                  value={timeFormat}
-                  onChange={(next) => {
-                    if (next === timeFormat || busy) return;
-                    run(
-                      'time-format',
-                      async () => {
-                        await patch('/calendar/preferences', { timeFormat: next });
-                        await refresh();
-                      },
-                      'Time format updated',
-                    );
-                  }}
-                  options={[
-                    { value: '24h', label: '24-hour (14:00)' },
-                    { value: '12h', label: '12-hour (2:00 PM)' },
-                  ]}
-                />
-              </Field>
-            </div>
-          </Card>
-
-          <Card>
-            <CardHeader
-              title="Disable Calendar"
-              description="Remove the Calendar tab from your navigation and permanently erase all of your calendar data."
-            />
-            <div className="flex flex-wrap items-center justify-between gap-4 p-5">
-              <p className="max-w-lg text-[13px] text-muted">
-                Disabling Calendar permanently deletes all of your calendars, events, shared calendar access, and external .ics subscriptions from the database.
-              </p>
-              <Button variant="danger" onClick={() => setConfirmDisable(true)}>
-                Disable Calendar
-              </Button>
-            </div>
-          </Card>
-
-          <ConfirmDialog
-            open={confirmDisable}
-            onClose={() => setConfirmDisable(false)}
-            danger
-            icon={<Trash />}
-            title="Disable Calendar and delete all data?"
-            confirmLabel="Disable & delete data"
-            loading={busy === 'disable'}
-            onConfirm={() =>
-              run(
-                'disable',
-                async () => {
-                  await post('/calendar/disable');
-                  qc.removeQueries({ queryKey: ['calendar'] });
-                  await refresh();
-                  setConfirmDisable(false);
-                },
-                'Calendar disabled',
-              )
-            }
-          >
-            Disabling Calendar will permanently delete all of your calendars, events, shared calendar access, and .ics subscriptions from the database. This cannot be undone.
-          </ConfirmDialog>
-        </>
-      )}
-    </div>
   );
 }

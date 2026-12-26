@@ -157,9 +157,9 @@ export function EventFloatingComposer({
             ref={titleRef}
             value={form.title}
             onChange={(e) => set('title', e.target.value)}
-            placeholder="Event title"
+            placeholder="Add title"
             aria-label="Event title"
-            className="text-[14px] font-medium"
+            className="rounded-lg text-[14px] font-medium"
           />
 
           <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">

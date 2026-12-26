@@ -2,7 +2,8 @@ import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router';
 import { Braces, Calendar, CalendarClock, Download, Forward, Funnel, MonitorSmartphone, Palette, PenLine, ShieldCheck, Tag, UserRound } from 'lucide-react';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { AppearanceSettings, CalendarUserSettings, DevicesSettings, ProfileSettings, SecuritySettings } from './AccountSettings';
+import { AppearanceSettings, DevicesSettings, ProfileSettings, SecuritySettings } from './AccountSettings';
+import { CalendarSettings } from './CalendarSettings';
 import { MAIL_SECTIONS, MailboxSettings, type MailSection } from './MailboxSettings';
 import { ApiKeysSettings } from './ApiKeysSettings';
 
@@ -27,8 +28,9 @@ export default function SettingsPage() {
   // Mail sections keep the chosen inbox (?inbox=) when switching between them.
   const { search } = useLocation();
   const { data: session } = useSession();
-  const showCalendar = session?.calendarGlobalEnabled !== false;
-  const accountItems = showCalendar ? [...ACCOUNT, { to: 'calendar', label: 'Calendar', Icon: Calendar, element: <CalendarUserSettings /> }] : ACCOUNT;
+  const showCalendarGroup = session?.calendarGlobalEnabled !== false;
+  const calendarEnabled = session?.user?.calendarEnabled === true;
+
   const link = (to: string, label: string, Icon: typeof UserRound, keep = '') => (
     <NavLink
       key={to}
@@ -50,20 +52,33 @@ export default function SettingsPage() {
       <aside className="shrink-0 border-b border-border md:w-[232px] md:border-r md:border-b-0">
         <nav className="scroll-thin flex gap-px overflow-x-auto p-2 md:flex-col md:px-2.5 md:py-3.5">
           {heading('Account', true)}
-          {accountItems.map((a) => link(a.to, a.label, a.Icon))}
+          {ACCOUNT.map((a) => link(a.to, a.label, a.Icon))}
           {heading('Mail')}
           {MAIL_SECTIONS.map((m) => link(m.id, m.label, MAIL_ICONS[m.id], search))}
+          {showCalendarGroup && (
+            <>
+              {heading('Calendar')}
+              {link('calendar', 'General', Calendar)}
+              {calendarEnabled && link('calendar-import-export', 'Import & export', Download)}
+            </>
+          )}
         </nav>
       </aside>
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-4 pt-6 pb-12 sm:px-8 lg:pt-8">
           <Routes>
-            {accountItems.map((a) => (
+            {ACCOUNT.map((a) => (
               <Route key={a.to} path={a.to} element={a.element} />
             ))}
             {MAIL_SECTIONS.map((m) => (
               <Route key={m.id} path={m.id} element={<MailboxSettings section={m.id} />} />
             ))}
+            {showCalendarGroup && (
+              <>
+                <Route path="calendar" element={<CalendarSettings section="general" />} />
+                {calendarEnabled && <Route path="calendar-import-export" element={<CalendarSettings section="import-export" />} />}
+              </>
+            )}
             {/* Older links. */}
             <Route path="account" element={<Navigate to="/settings/profile" replace />} />
             <Route path="mailboxes/*" element={<Navigate to="/settings/signature" replace />} />

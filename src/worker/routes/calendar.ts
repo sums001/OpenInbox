@@ -212,6 +212,50 @@ calendar.post('/calendars/:id/import', async (c) => {
   return c.json(await importIcsIntoCalendar(c.env.DB, user.id, id, ics));
 });
 
+calendar.get('/calendars/:id/export', async (c) => {
+  const user = currentUser(c);
+  const id = intParam(c, 'id');
+  const { calendar: cal } = await getCalendarAccess(c.env.DB, user.id, id);
+  const rows = await all<EventRow>(
+    c.env.DB,
+    'SELECT * FROM calendar_events WHERE calendar_id = ? ORDER BY start_at ASC',
+    cal.id,
+  );
+  const ics = serializeIcsCalendar({
+    name: cal.name,
+    description: cal.description,
+    events: rows.map((r) => ({
+      uid: r.uid,
+      title: r.title,
+      description: r.description,
+      location: r.location,
+      startAt: r.start_at,
+      endAt: r.end_at,
+      allDay: !!r.all_day,
+      timezone: r.timezone,
+      rrule: r.rrule,
+      exdates: (() => {
+        try {
+          const parsed = JSON.parse(r.exdates || '[]');
+          return Array.isArray(parsed) ? parsed.filter((n): n is number => typeof n === 'number') : [];
+        } catch {
+          return [];
+        }
+      })(),
+      recurrenceIdMs: r.recurrence_instance_start,
+      updatedAt: r.updated_at,
+    })),
+  });
+  const slug = cal.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'calendar';
+  return new Response(ics, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${slug}.ics"`,
+    },
+  });
+});
+
 calendar.get('/calendars/:id/shares', async (c) => {
   const user = currentUser(c);
   const id = intParam(c, 'id');

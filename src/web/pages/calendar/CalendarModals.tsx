@@ -92,7 +92,7 @@ export function ColorPicker({ value, onChange, label = 'Color' }: { value: strin
               onChange(next);
               setHexDraft(next);
             }}
-            className="h-9 w-11 shrink-0 cursor-pointer rounded-lg border border-border bg-surface p-0.5"
+            className="h-9 w-11 shrink-0 cursor-pointer rounded-lg border border-border bg-surface p-0.5 transition-colors focus:border-primary focus:outline-none focus:ring-3 focus:ring-[var(--ring)]"
           />
         </div>
       </div>

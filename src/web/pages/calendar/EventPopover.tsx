@@ -486,7 +486,7 @@ export function EventPopover({
             onChange={(e) => set('title', e.target.value)}
             placeholder="Add title"
             aria-label="Event title"
-            className="h-9 border-0 border-b border-border bg-transparent px-0 text-[15px] font-semibold rounded-none focus:border-primary focus:ring-0"
+            className="h-9 rounded-lg text-[14px] font-semibold"
           />
 
           {/* Compact date & time rows */}
