@@ -1,15 +1,15 @@
 import { useMemo, useRef, useState } from 'react';
-import { Navigate } from 'react-router';
+import { Link, Navigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Calendar, Download, FileUp, Trash, Upload } from 'lucide-react';
+import { Calendar, Download, FileUp, KeyRound, RefreshCw, Trash, Upload } from 'lucide-react';
 import { parseIcsCalendar, type ParsedIcsCalendar } from '../../../shared/ics';
 import { errorText, patch, post } from '../../lib/api';
 import { useAction } from '../../lib/hooks';
 import { useRefreshSession, useSession, useUser } from '../../lib/session';
 import { cn, downloadBlob } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
-import { Field, SegmentedControl, Select } from '../../components/ui/form';
-import { Alert, Card, CardHeader, PageHeader, PageSpinner } from '../../components/ui/misc';
+import { Field, Input, SegmentedControl, Select } from '../../components/ui/form';
+import { Alert, Card, CardHeader, CopyButton, PageHeader, PageSpinner } from '../../components/ui/misc';
 import { ConfirmDialog, useToast } from '../../components/ui/overlay';
 import { useCalendars, useImportIcs } from '../calendar/data';
 import { formatTimeRange, type TimeFormat } from '../calendar/date-utils';
@@ -118,6 +118,44 @@ function CalendarGeneralSection() {
                   ]}
                 />
               </Field>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              icon={<RefreshCw />}
+              title="CalDAV sync"
+              description="Sync your OpenInbox calendars with Apple Calendar (macOS/iOS), Thunderbird, DAVx⁵, and other CalDAV clients."
+            />
+            <div className="space-y-4 p-5">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Server URL">
+                  <div className="flex items-center gap-2">
+                    <Input readOnly value={`${window.location.origin}/caldav/`} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
+                    <CopyButton text={`${window.location.origin}/caldav/`} label="Copy" className="h-9 shrink-0 border border-border bg-surface" />
+                  </div>
+                </Field>
+                <Field label="Username (email)">
+                  <div className="flex items-center gap-2">
+                    <Input readOnly value={user?.email ?? ''} onFocus={(e) => e.currentTarget.select()} className="text-xs" />
+                    <CopyButton text={user?.email ?? ''} label="Copy" className="h-9 shrink-0 border border-border bg-surface" />
+                  </div>
+                </Field>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-2/60 px-3.5 py-2.5 text-[12.5px]">
+                <div className="flex items-center gap-2 text-muted">
+                  <KeyRound className="h-4 w-4 shrink-0 text-faint" />
+                  <span>
+                    <strong className="font-medium text-fg">Password:</strong> use an API key created in <strong className="font-medium text-fg">Account → API keys</strong>.
+                  </span>
+                </div>
+                <Link to="/settings/api-keys" className="text-xs font-medium text-primary-text hover:underline">
+                  Manage API keys →
+                </Link>
+              </div>
+              <p className="text-xs leading-relaxed text-muted">
+                <strong className="font-medium text-fg">Apple Calendar / iOS:</strong> Add Account → Other → Add CalDAV Account → Manual (or Advanced), then enter the Server URL above, your email as Username, and an OpenInbox API key as Password.
+              </p>
             </div>
           </Card>
 

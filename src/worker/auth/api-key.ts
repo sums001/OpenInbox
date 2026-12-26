@@ -132,3 +132,79 @@ export function assertKeyMailbox(c: Context<AppBindings>, mailboxId: number): vo
   const ids = currentKey(c).mailboxIds;
   if (ids && !ids.includes(mailboxId)) throw notFound('Mailbox not found.');
 }
+
+export interface CaldavUser {
+  userId: number;
+  email: string;
+  name: string;
+  role: Role;
+  calendarEnabled: boolean;
+}
+
+interface CaldavKeyRow {
+  id: number;
+  user_id: number;
+  expires_at: number | null;
+  last_used_at: number | null;
+  email: string;
+  name: string;
+  role: Role;
+  status: string;
+  calendar_enabled: number | null;
+}
+
+// HTTP Basic Auth for CalDAV using `email:apiKey` verified against existing api_keys.
+export async function verifyCaldavBasicAuth(
+  db: D1Database,
+  authHeader: string | undefined,
+  executionCtx: { waitUntil(promise: Promise<unknown>): void },
+  ip: string | null,
+): Promise<CaldavUser | null> {
+  if (!authHeader) return null;
+  const m = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(authHeader.trim());
+  if (!m) return null;
+  let decoded: string;
+  try {
+    decoded = atob(m[1]);
+  } catch {
+    return null;
+  }
+  const sep = decoded.indexOf(':');
+  if (sep <= 0) return null;
+  const email = decoded.slice(0, sep).trim().toLowerCase();
+  const rawKey = decoded.slice(sep + 1).trim();
+  if (email.length < 3 || !rawKey.startsWith(API_KEY_PREFIX) || rawKey.length < 20 || rawKey.length > 120) {
+    return null;
+  }
+  const row = await first<CaldavKeyRow>(
+    db,
+    `SELECT k.id, k.user_id, k.expires_at, k.last_used_at, u.email, u.name, u.role, u.status, u.calendar_enabled
+       FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.key_hash = ?`,
+    await sha256Hex(rawKey),
+  );
+  const now = Date.now();
+  if (
+    !row ||
+    row.status !== 'active' ||
+    (row.expires_at !== null && row.expires_at <= now) ||
+    row.email.trim().toLowerCase() !== email
+  ) {
+    return null;
+  }
+  const wait = allowRequest(row.user_id);
+  if (wait !== null) {
+    throw new HttpError(429, 'rate_limited', `Too many requests: your API keys may make ${API_PER_USER.max} per minute together.`, { retryAfter: wait });
+  }
+  if (!row.last_used_at || now - row.last_used_at > MINUTE) {
+    executionCtx.waitUntil(
+      db.prepare('UPDATE api_keys SET last_used_at = ?, last_used_ip = ? WHERE id = ?').bind(now, ip, row.id).run().catch(() => undefined),
+    );
+  }
+  return {
+    userId: row.user_id,
+    email: row.email,
+    name: row.name,
+    role: row.role,
+    calendarEnabled: row.calendar_enabled === 1,
+  };
+}
