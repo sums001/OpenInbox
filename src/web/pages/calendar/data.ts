@@ -115,6 +115,8 @@ export interface SaveEventPayload {
   allDay: boolean;
   timezone: string;
   rrule: string | null;
+  scope?: 'single' | 'all';
+  instanceStartAt?: number;
 }
 
 export function useCreateEvent() {
@@ -143,6 +145,9 @@ export function useUpdateEvent() {
         qc.setQueryData<{ events: CalendarOccurrence[] }>(key, {
           events: data.events.map((ev) => {
             if (ev.eventId !== id) return ev;
+            if (payload.scope === 'single' && payload.instanceStartAt !== undefined && ev.instanceStartAt !== payload.instanceStartAt) {
+              return ev;
+            }
             const nextStart = payload.startAt ?? ev.startAt;
             const nextEnd = payload.endAt ?? ev.endAt;
             return {
@@ -150,8 +155,8 @@ export function useUpdateEvent() {
               title: payload.title ?? ev.title,
               description: payload.description ?? ev.description,
               location: payload.location ?? ev.location,
-              startAt: ev.rrule ? ev.startAt : nextStart,
-              endAt: ev.rrule ? ev.endAt : nextEnd,
+              startAt: payload.scope === 'single' || !ev.rrule ? nextStart : ev.startAt,
+              endAt: payload.scope === 'single' || !ev.rrule ? nextEnd : ev.endAt,
               calendarId: payload.calendarId ?? ev.calendarId,
               allDay: payload.allDay ?? ev.allDay,
               timezone: payload.timezone ?? ev.timezone,
@@ -182,7 +187,14 @@ export function useDeleteEvent() {
   const qc = useQueryClient();
   const toast = useToast();
   return useMutation({
-    mutationFn: (id: number) => del(`/calendar/events/${id}`),
+    mutationFn: (vars: number | { id: number; scope?: 'single' | 'all'; instanceStartAt?: number }) => {
+      if (typeof vars === 'number') return del(`/calendar/events/${vars}`);
+      const params = new URLSearchParams();
+      if (vars.scope) params.set('scope', vars.scope);
+      if (vars.instanceStartAt !== undefined) params.set('instanceStartAt', String(vars.instanceStartAt));
+      const qs = params.toString();
+      return del(`/calendar/events/${vars.id}${qs ? `?${qs}` : ''}`);
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
       toast.success('Event deleted');

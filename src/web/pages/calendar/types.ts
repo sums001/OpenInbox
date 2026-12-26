@@ -104,6 +104,9 @@ export interface CalendarOccurrence {
   allDay: boolean;
   timezone: string;
   rrule: string | null;
+  instanceStartAt?: number;
+  recurrenceParentId?: number | null;
+  isRecurring?: boolean;
   calendarName: string;
   calendarColor: string;
   canEdit: boolean;
@@ -122,6 +125,7 @@ export interface EventFormValues {
   endDate: string; // YYYY-MM-DD (inclusive in the UI form)
   endTime: string; // HH:mm
   timezone: string;
+  rrule: string | null;
   freq: RecurrenceFreq;
   endType: RecurrenceEndType;
   untilDate: string; // YYYY-MM-DD

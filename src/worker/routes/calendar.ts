@@ -64,6 +64,15 @@ calendarPublicIcs.get('/:token', async (c) => {
       allDay: !!r.all_day,
       timezone: r.timezone,
       rrule: r.rrule,
+      exdates: (() => {
+        try {
+          const parsed = JSON.parse(r.exdates || '[]');
+          return Array.isArray(parsed) ? parsed.filter((n): n is number => typeof n === 'number') : [];
+        } catch {
+          return [];
+        }
+      })(),
+      recurrenceIdMs: r.recurrence_instance_start,
       updatedAt: r.updated_at,
     })),
   });
@@ -242,6 +251,8 @@ calendar.patch('/events/:id', async (c) => {
     allDay: !!row.all_day,
     timezone: row.timezone,
     rrule: row.rrule,
+    recurrenceParentId: row.recurrence_parent_id,
+    instanceStartAt: row.recurrence_instance_start,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   });
@@ -250,6 +261,13 @@ calendar.patch('/events/:id', async (c) => {
 calendar.delete('/events/:id', async (c) => {
   const user = currentUser(c);
   const id = intParam(c, 'id');
-  await deleteEvent(c.env.DB, user.id, id);
+  const scopeParam = c.req.query('scope');
+  const scope = scopeParam === 'single' ? 'single' : 'all';
+  const rawInst = c.req.query('instanceStartAt');
+  const instanceStartAt = rawInst ? Number(rawInst) : undefined;
+  await deleteEvent(c.env.DB, user.id, id, {
+    scope,
+    instanceStartAt: Number.isFinite(instanceStartAt) ? instanceStartAt : undefined,
+  });
   return c.json({ ok: true });
 });

@@ -18,11 +18,11 @@ import { cn } from '../../lib/utils';
 import { Button, IconButton } from '../../components/ui/button';
 import { Field, Input, Select, Switch } from '../../components/ui/form';
 import { renderEventDescriptionHtml } from '../../../shared/html-sanitize';
+import { formatRruleSummary } from '../../../shared/rrule';
 import { DescriptionEditor } from './DescriptionEditor';
+import { RecurrencePicker } from './RecurrencePicker';
 import {
-  buildRruleString,
   commonTimezones,
-  describeRrule,
   formatTimeRange,
   localTimezone,
   MS_DAY,
@@ -35,8 +35,6 @@ import {
   type CalendarOccurrence,
   type CalendarRecord,
   type EventFormValues,
-  type RecurrenceEndType,
-  type RecurrenceFreq,
 } from './types';
 
 export interface DraftPreviewData {
@@ -230,12 +228,13 @@ export function EventPopover({
   onClose: () => void;
   onSwitchToEdit: (ev: CalendarOccurrence) => void;
   onPopOut: (form: EventFormValues, editingEventId: number | null) => void;
-  onSubmit: (values: EventFormValues, rrule: string | null) => void;
-  onDelete: (ev: CalendarOccurrence) => void;
+  onSubmit: (values: EventFormValues, rrule: string | null, scope?: 'single' | 'all') => void;
+  onDelete: (ev: CalendarOccurrence, scope?: 'single' | 'all') => void;
 }) {
   const [form, setForm] = useState<EventFormValues | null>(initialForm ?? null);
   const [moreDetails, setMoreDetails] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pendingSave, setPendingSave] = useState<{ values: EventFormValues; rrule: string | null } | null>(null);
   const [error, setError] = useState('');
   const titleRef = useRef<HTMLInputElement>(null);
   const timezones = commonTimezones();
@@ -243,10 +242,11 @@ export function EventPopover({
   useEffect(() => {
     if (!open) return;
     setConfirmDelete(false);
+    setPendingSave(null);
     setError('');
     if (mode === 'create' || mode === 'edit') {
       setForm(initialForm ?? null);
-      setMoreDetails(mode === 'edit' && !!initialForm && (initialForm.freq !== 'NONE' && initialForm.endType !== 'never'));
+      setMoreDetails(mode === 'edit' && !!initialForm && !!initialForm.rrule);
       setTimeout(() => titleRef.current?.focus(), 0);
     } else {
       setMoreDetails(false);
@@ -276,7 +276,8 @@ export function EventPopover({
   if (!open) return null;
 
   if (mode === 'view' && event) {
-    const repeatText = describeRrule(event.rrule);
+    const isRecurringSeries = !!(event.isRecurring || event.rrule || event.recurrenceParentId != null);
+    const repeatText = event.rrule ? formatRruleSummary(event.rrule) : event.recurrenceParentId != null ? 'Edited occurrence of a recurring series' : null;
     return (
       <AnchoredSurface open={open} anchorRect={anchorRect} onClose={onClose} ariaLabel={event.title}>
         <div className="flex items-start gap-2.5 px-4 pt-3.5 pb-2">
@@ -311,15 +312,26 @@ export function EventPopover({
         </div>
 
         {confirmDelete && (
-          <div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-lg border border-danger/25 bg-danger-soft px-3 py-2 text-xs text-danger">
-            <span className="font-medium">{event.rrule ? 'Delete entire series?' : 'Delete this event?'}</span>
-            <div className="flex items-center gap-1.5">
+          <div className="mx-4 mb-2 space-y-2 rounded-lg border border-danger/25 bg-danger-soft px-3 py-2 text-xs text-danger">
+            <div className="font-medium">{isRecurringSeries ? 'Delete recurring event:' : 'Delete this event?'}</div>
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
               <Button size="xs" variant="ghost" onClick={() => setConfirmDelete(false)} className="h-6 px-2 text-xs">
                 Cancel
               </Button>
-              <Button size="xs" variant="danger" loading={deleting} onClick={() => onDelete(event)} className="h-6 px-2 text-xs">
-                Delete
-              </Button>
+              {isRecurringSeries ? (
+                <>
+                  <Button size="xs" variant="secondary" loading={deleting} onClick={() => onDelete(event, 'single')} className="h-6 px-2 text-xs">
+                    This event only
+                  </Button>
+                  <Button size="xs" variant="danger" loading={deleting} onClick={() => onDelete(event, 'all')} className="h-6 px-2 text-xs">
+                    All events in series
+                  </Button>
+                </>
+              ) : (
+                <Button size="xs" variant="danger" loading={deleting} onClick={() => onDelete(event, 'all')} className="h-6 px-2 text-xs">
+                  Delete
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -422,17 +434,14 @@ export function EventPopover({
         return;
       }
     }
-    if (form.freq !== 'NONE' && form.endType === 'until' && form.untilDate && form.untilDate < form.startDate) {
-      setError('Recurrence end date must be on or after the start date.');
+    const rrule = form.rrule;
+    const cleaned = { ...form, title: form.title.trim(), location: form.location.trim(), rrule };
+    const isRecurringEdit = mode === 'edit' && !!event && (event.isRecurring || !!event.rrule || event.recurrenceParentId != null);
+    if (isRecurringEdit) {
+      setPendingSave({ values: cleaned, rrule });
       return;
     }
-    const rrule = buildRruleString({
-      freq: form.freq,
-      endType: form.endType,
-      untilDate: form.untilDate,
-      count: form.count,
-    });
-    onSubmit({ ...form, title: form.title.trim(), location: form.location.trim() }, rrule);
+    onSubmit(cleaned, rrule, 'all');
   };
 
   const activeCal = calendars.find((c) => c.id === form.calendarId);
@@ -523,13 +532,12 @@ export function EventPopover({
               placeholder="Add description"
               compact
             />
-            <Select aria-label="Recurrence" value={form.freq} onChange={(e) => set('freq', e.target.value as RecurrenceFreq)} className="h-8 text-xs">
-              <option value="NONE">Does not repeat</option>
-              <option value="DAILY">Daily</option>
-              <option value="WEEKLY">Weekly</option>
-              <option value="MONTHLY">Monthly</option>
-              <option value="YEARLY">Yearly</option>
-            </Select>
+            <RecurrencePicker
+              value={form.rrule}
+              startDate={form.startDate}
+              onChange={(rrule) => set('rrule', rrule)}
+              compact
+            />
           </div>
 
           {/* Expandable More details */}
@@ -555,23 +563,35 @@ export function EventPopover({
                   </Select>
                 </Field>
               )}
-              {form.freq !== 'NONE' && (
-                <div className="space-y-2">
-                  <Field label="Ends" id="pop-end-type">
-                    <Select id="pop-end-type" value={form.endType} onChange={(e) => set('endType', e.target.value as RecurrenceEndType)} className="h-8 text-xs">
-                      <option value="never">Never</option>
-                      <option value="until">On date</option>
-                      <option value="count">After occurrences</option>
-                    </Select>
-                  </Field>
-                  {form.endType === 'until' && (
-                    <Input type="date" aria-label="Repeat until" value={form.untilDate} min={form.startDate} onChange={(e) => set('untilDate', e.target.value)} className="h-8 text-xs" required />
-                  )}
-                  {form.endType === 'count' && (
-                    <Input type="number" aria-label="Number of occurrences" min={1} max={999} value={form.count} onChange={(e) => set('count', Math.max(1, Number(e.target.value) || 1))} className="h-8 text-xs" required />
-                  )}
-                </div>
-              )}
+            </div>
+          )}
+
+          {pendingSave && (
+            <div className="space-y-2 rounded-lg border border-primary/30 bg-primary-soft p-2.5 text-xs">
+              <div className="font-medium text-primary-text">Update recurring event:</div>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <Button size="xs" variant="ghost" onClick={() => setPendingSave(null)} className="h-6 px-2 text-xs">
+                  Cancel
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  loading={saving}
+                  onClick={() => onSubmit(pendingSave.values, pendingSave.rrule, 'single')}
+                  className="h-6 px-2 text-xs"
+                >
+                  This event only
+                </Button>
+                <Button
+                  size="xs"
+                  variant="primary"
+                  loading={saving}
+                  onClick={() => onSubmit(pendingSave.values, pendingSave.rrule, 'all')}
+                  className="h-6 px-2 text-xs"
+                >
+                  All events in series
+                </Button>
+              </div>
             </div>
           )}
         </div>

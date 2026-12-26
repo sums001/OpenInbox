@@ -399,6 +399,8 @@ export const calendarEventPatchSchema = z
     allDay: z.boolean().optional(),
     timezone: z.string().trim().min(1).max(100).optional(),
     rrule: z.string().trim().max(500).nullable().optional(),
+    scope: z.enum(['single', 'all']).default('all'),
+    instanceStartAt: z.number().int().optional(),
   })
   .refine((e) => (e.startAt !== undefined && e.endAt !== undefined ? e.endAt >= e.startAt : true), {
     message: 'End time must be on or after the start time.',

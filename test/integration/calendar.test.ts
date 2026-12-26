@@ -325,4 +325,54 @@ describe('Calendar API & cross-domain sharing', () => {
     });
     expect(badRedirect.lastError).toMatch(/Private or local IP/i);
   });
+
+  it('supports EXDATE single-occurrence delete, single-occurrence override, and series cascade delete', async () => {
+    const cals = await w.admin.get('/api/calendar/calendars');
+    const calId = cals.calendars[0].id as number;
+    const may4 = Date.UTC(2026, 4, 4, 9, 0, 0);
+    const may11 = Date.UTC(2026, 4, 11, 9, 0, 0);
+    const may18 = Date.UTC(2026, 4, 18, 9, 0, 0);
+
+    const series = await w.admin.post('/api/calendar/events', {
+      calendarId: calId,
+      title: 'Standup',
+      description: '',
+      location: '',
+      startAt: may4,
+      endAt: may4 + 3_600_000,
+      allDay: false,
+      timezone: 'UTC',
+      rrule: 'FREQ=WEEKLY;COUNT=3',
+    });
+
+    // Delete single occurrence (May 11) via EXDATE.
+    await w.admin.del(`/api/calendar/events/${series.id}?scope=single&instanceStartAt=${may11}`);
+    const afterSingleDel = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 4, 1)}&end=${Date.UTC(2026, 4, 31)}`);
+    expect(afterSingleDel.events.map((e: { startAt: number }) => e.startAt)).toEqual([may4, may18]);
+
+    // Override single occurrence (May 18 -> moved to 15:00 with custom title).
+    const movedStart = Date.UTC(2026, 4, 18, 15, 0, 0);
+    const override = await w.admin.patch(`/api/calendar/events/${series.id}`, {
+      scope: 'single',
+      instanceStartAt: may18,
+      title: 'Standup (Afternoon)',
+      startAt: movedStart,
+      endAt: movedStart + 3_600_000,
+    });
+    expect(override.id).not.toBe(series.id);
+    expect(override.recurrenceParentId).toBe(series.id);
+
+    const afterOverride = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 4, 1)}&end=${Date.UTC(2026, 4, 31)}`);
+    expect(afterOverride.events).toHaveLength(2);
+    expect(afterOverride.events.find((e: { eventId: number }) => e.eventId === override.id)).toMatchObject({
+      title: 'Standup (Afternoon)',
+      startAt: movedStart,
+      isRecurring: true,
+    });
+
+    // Deleting full series removes both master and override rows.
+    await w.admin.del(`/api/calendar/events/${series.id}?scope=all`);
+    const afterSeriesDel = await w.admin.get(`/api/calendar/events?start=${Date.UTC(2026, 4, 1)}&end=${Date.UTC(2026, 4, 31)}`);
+    expect(afterSeriesDel.events).toHaveLength(0);
+  });
 });

@@ -4,13 +4,9 @@ import { cn } from '../../lib/utils';
 import { Button, IconButton } from '../../components/ui/button';
 import { Field, Input, Select, Switch } from '../../components/ui/form';
 import { DescriptionEditor } from './DescriptionEditor';
-import {
-  buildRruleString,
-  commonTimezones,
-  parseDateInputUtc,
-  parseLocalDateTime,
-} from './date-utils';
-import { normalizeHexColor, type CalendarRecord, type EventFormValues, type RecurrenceEndType, type RecurrenceFreq } from './types';
+import { RecurrencePicker } from './RecurrencePicker';
+import { commonTimezones, parseDateInputUtc, parseLocalDateTime } from './date-utils';
+import { normalizeHexColor, type CalendarRecord, type EventFormValues } from './types';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 const small = 'h-[26px] w-[26px] [&>svg]:h-3.5 [&>svg]:w-3.5';
@@ -85,17 +81,7 @@ export function EventFloatingComposer({
         return;
       }
     }
-    if (form.freq !== 'NONE' && form.endType === 'until' && form.untilDate && form.untilDate < form.startDate) {
-      setError('Recurrence end date must be on or after the start date.');
-      return;
-    }
-    const rrule = buildRruleString({
-      freq: form.freq,
-      endType: form.endType,
-      untilDate: form.untilDate,
-      count: form.count,
-    });
-    onSubmit({ ...form, title: form.title.trim(), location: form.location.trim() }, rrule);
+    onSubmit({ ...form, title: form.title.trim(), location: form.location.trim() }, form.rrule);
   };
 
   const heading = mode === 'create' ? 'New event' : 'Edit event';
@@ -231,38 +217,13 @@ export function EventFloatingComposer({
             </Field>
           )}
 
-          <div className="space-y-2.5 rounded-lg border border-border bg-surface-2/60 p-3">
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <Field label="Recurrence" id="fc-freq">
-                <Select id="fc-freq" value={form.freq} onChange={(e) => set('freq', e.target.value as RecurrenceFreq)}>
-                  <option value="NONE">Does not repeat</option>
-                  <option value="DAILY">Daily</option>
-                  <option value="WEEKLY">Weekly</option>
-                  <option value="MONTHLY">Monthly</option>
-                  <option value="YEARLY">Yearly</option>
-                </Select>
-              </Field>
-              {form.freq !== 'NONE' && (
-                <Field label="Ends" id="fc-end-type">
-                  <Select id="fc-end-type" value={form.endType} onChange={(e) => set('endType', e.target.value as RecurrenceEndType)}>
-                    <option value="never">Never</option>
-                    <option value="until">On date</option>
-                    <option value="count">After occurrences</option>
-                  </Select>
-                </Field>
-              )}
-            </div>
-            {form.freq !== 'NONE' && form.endType === 'until' && (
-              <Field label="Repeat until" id="fc-until">
-                <Input id="fc-until" type="date" value={form.untilDate} min={form.startDate} onChange={(e) => set('untilDate', e.target.value)} required />
-              </Field>
-            )}
-            {form.freq !== 'NONE' && form.endType === 'count' && (
-              <Field label="Number of occurrences" id="fc-count">
-                <Input id="fc-count" type="number" min={1} max={999} value={form.count} onChange={(e) => set('count', Math.max(1, Number(e.target.value) || 1))} required />
-              </Field>
-            )}
-          </div>
+          <Field label="Recurrence">
+            <RecurrencePicker
+              value={form.rrule}
+              startDate={form.startDate}
+              onChange={(rrule) => set('rrule', rrule)}
+            />
+          </Field>
 
           <Field label="Location" id="fc-loc">
             <Input id="fc-loc" value={form.location} onChange={(e) => set('location', e.target.value)} placeholder="Room, address, or video link" />

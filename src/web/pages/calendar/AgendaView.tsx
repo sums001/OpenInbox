@@ -4,7 +4,8 @@ import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { EmptyState } from '../../components/ui/misc';
 import { htmlToPlainText } from '../../../shared/html-sanitize';
-import { addDaysLocal, describeRrule, eventsForDay, formatShortTime, isTodayLocal, startOfDayLocal } from './date-utils';
+import { formatRruleSummary } from '../../../shared/rrule';
+import { addDaysLocal, eventsForDay, formatShortTime, isTodayLocal, startOfDayLocal } from './date-utils';
 import { calendarChipStyle, normalizeHexColor, type CalendarOccurrence } from './types';
 
 export function AgendaView({
@@ -70,7 +71,7 @@ export function AgendaView({
               </div>
               <div className="divide-y divide-border/60">
                 {items.map((ev) => {
-                  const repeat = describeRrule(ev.rrule);
+                  const repeat = ev.rrule ? formatRruleSummary(ev.rrule) : null;
                   return (
                     <button
                       key={`${ev.id}-${day.toISOString()}`}

@@ -17,6 +17,8 @@ export interface IcsExportEvent {
   allDay: boolean;
   timezone: string;
   rrule: string | null;
+  exdates?: number[];
+  recurrenceIdMs?: number | null;
   updatedAt?: number;
 }
 
@@ -31,6 +33,7 @@ export interface ParsedIcsEvent {
   timezone: string;
   rrule: string | null;
   exdates: number[];
+  recurrenceIdMs?: number | null;
 }
 
 export interface ParsedIcsCalendar {
@@ -145,9 +148,24 @@ export function serializeIcsCalendar(input: {
       }
     }
     if (ev.location) lines.push(`LOCATION:${escapeIcsText(ev.location)}`);
+    if (ev.recurrenceIdMs != null) {
+      if (ev.allDay) {
+        lines.push(`RECURRENCE-ID;VALUE=DATE:${formatUtcDateOnly(ev.recurrenceIdMs)}`);
+      } else {
+        lines.push(`RECURRENCE-ID:${formatUtcDateTime(ev.recurrenceIdMs)}`);
+      }
+    }
     if (ev.rrule) {
       const rule = ev.rrule.trim().replace(/^RRULE:/i, '');
       if (rule) lines.push(`RRULE:${rule}`);
+    }
+    if (ev.exdates && ev.exdates.length > 0) {
+      const unique = [...new Set(ev.exdates)].sort((a, b) => a - b);
+      if (ev.allDay) {
+        lines.push(`EXDATE;VALUE=DATE:${unique.map(formatUtcDateOnly).join(',')}`);
+      } else {
+        lines.push(`EXDATE:${unique.map(formatUtcDateTime).join(',')}`);
+      }
     }
     lines.push('END:VEVENT');
   }
@@ -294,6 +312,7 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
     durationMs: number | null;
     rrule: string | null;
     exdates: number[];
+    recurrenceIdMs: number | null;
     cancelled: boolean;
   } | null = null;
 
@@ -318,6 +337,7 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
           durationMs: null,
           rrule: null,
           exdates: [],
+          recurrenceIdMs: null,
           cancelled: false,
         };
       }
@@ -353,6 +373,7 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
             timezone: cur.dtstart.timezone,
             rrule: cur.rrule,
             exdates: cur.exdates,
+            recurrenceIdMs: cur.recurrenceIdMs,
           });
         }
         cur = null;
@@ -407,9 +428,32 @@ export function parseIcsCalendar(raw: string): ParsedIcsCalendar {
             if (parsed) cur.exdates.push(parsed.ms);
           }
           break;
+        case 'RECURRENCE-ID': {
+          const parsed = parseIcsDateValue(prop.value, prop.params);
+          if (parsed) cur.recurrenceIdMs = parsed.ms;
+          break;
+        }
         case 'STATUS':
           if (prop.value.trim().toUpperCase() === 'CANCELLED') cur.cancelled = true;
           break;
+      }
+    }
+  }
+
+  // Add override RECURRENCE-IDs to matching master events' exdates so overridden occurrences never duplicate.
+  const overridesByUid = new Map<string, number[]>();
+  for (const ev of events) {
+    if (ev.recurrenceIdMs != null) {
+      const list = overridesByUid.get(ev.uid) ?? [];
+      list.push(ev.recurrenceIdMs);
+      overridesByUid.set(ev.uid, list);
+    }
+  }
+  if (overridesByUid.size > 0) {
+    for (const ev of events) {
+      if (ev.recurrenceIdMs == null && ev.rrule) {
+        const extra = overridesByUid.get(ev.uid);
+        if (extra) ev.exdates = [...new Set([...ev.exdates, ...extra])];
       }
     }
   }

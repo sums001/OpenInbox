@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { escapeIcsText, foldIcsLine, parseIcsCalendar, serializeIcsCalendar } from '../../src/shared/ics';
 import { htmlToPlainText, renderEventDescriptionHtml, sanitizeDescriptionHtml } from '../../src/shared/html-sanitize';
-import { expandEventOccurrences, isValidRrule } from '../../src/shared/rrule';
+import { expandEventOccurrences, formatRruleSummary, isValidRrule } from '../../src/shared/rrule';
 import { validateSubscriptionUrl } from '../../src/worker/services/ssrf';
 
 describe('ICS serializer & parser', () => {
@@ -176,14 +176,14 @@ describe('RRULE validation and expansion', () => {
     const start = Date.UTC(2026, 0, 5, 10, 0, 0); // Monday Jan 5 2026
     const end = start + 3_600_000;
 
-    // Daily with EXDATE and COUNT
+    // Daily with EXDATE and COUNT (RFC 5545: COUNT includes EXDATE-excluded instances)
     const daily = expandEventOccurrences(
       { startAt: start, endAt: end, allDay: false, timezone: 'UTC', rrule: 'FREQ=DAILY;COUNT=3' },
       Date.UTC(2026, 0, 1),
       Date.UTC(2026, 0, 20),
       new Set([Date.UTC(2026, 0, 6, 10, 0, 0)]),
     );
-    expect(daily.map((o) => new Date(o.startAt).getUTCDate())).toEqual([5, 7, 8]);
+    expect(daily.map((o) => new Date(o.startAt).getUTCDate())).toEqual([5, 7]);
 
     // Weekly MO,WE,FR with UNTIL
     const weekly = expandEventOccurrences(
@@ -340,5 +340,63 @@ describe('Event description HTML sanitizer & ICS HTML descriptions', () => {
     ].join('\r\n');
     const gParsed = parseIcsCalendar(googleStyle);
     expect(gParsed.events[0].description).toBe('<b>Join</b><br><a href="https://example.com/" target="_blank" rel="noopener noreferrer">Link</a>');
+  });
+});
+
+describe('Custom RRULE summaries and ICS EXDATE/RECURRENCE-ID', () => {
+  it('formats complex RRULE strings cleanly', () => {
+    expect(formatRruleSummary(null)).toBe('Does not repeat');
+    expect(formatRruleSummary('FREQ=DAILY')).toBe('Daily');
+    expect(formatRruleSummary('FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR')).toBe('Every weekday (Mon–Fri)');
+    expect(formatRruleSummary('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;COUNT=10')).toBe('Every 2 weeks on Mon, Wed, Fri, 10 times');
+    expect(formatRruleSummary('FREQ=MONTHLY;BYDAY=-1FR')).toBe('Monthly on the last Friday');
+    expect(formatRruleSummary('FREQ=MONTHLY;BYMONTHDAY=15;UNTIL=20261231T235959Z')).toBe('Monthly on day 15 until Dec 31, 2026');
+    expect(formatRruleSummary('FREQ=YEARLY;INTERVAL=2')).toBe('Every 2 years');
+  });
+
+  it('serializes and parses EXDATE and RECURRENCE-ID overrides without duplicating slots', () => {
+    const start = Date.UTC(2026, 4, 4, 9, 0, 0);
+    const end = Date.UTC(2026, 4, 4, 10, 0, 0);
+    const ex1 = Date.UTC(2026, 4, 11, 9, 0, 0);
+    const overrideStart = Date.UTC(2026, 4, 11, 14, 0, 0);
+    const overrideEnd = Date.UTC(2026, 4, 11, 15, 0, 0);
+
+    const ics = serializeIcsCalendar({
+      name: 'Overrides',
+      events: [
+        {
+          uid: 'series-1@test',
+          title: 'Team Sync',
+          description: '',
+          location: '',
+          startAt: start,
+          endAt: end,
+          allDay: false,
+          timezone: 'UTC',
+          rrule: 'FREQ=WEEKLY;COUNT=3',
+          exdates: [ex1],
+        },
+        {
+          uid: 'series-1@test',
+          title: 'Team Sync (Moved)',
+          description: '',
+          location: 'Room B',
+          startAt: overrideStart,
+          endAt: overrideEnd,
+          allDay: false,
+          timezone: 'UTC',
+          rrule: null,
+          recurrenceIdMs: ex1,
+        },
+      ],
+    });
+    expect(ics).toContain('EXDATE:20260511T090000Z');
+    expect(ics).toContain('RECURRENCE-ID:20260511T090000Z');
+
+    const parsed = parseIcsCalendar(ics);
+    const master = parsed.events.find((e) => e.rrule !== null)!;
+    const override = parsed.events.find((e) => e.recurrenceIdMs != null)!;
+    expect(master.exdates).toContain(ex1);
+    expect(override.title).toBe('Team Sync (Moved)');
   });
 });

@@ -45,7 +45,7 @@ import {
   useUpdateSubscription,
 } from './data';
 import { EventFloatingComposer } from './EventFloatingComposer';
-import { DayOverflowPopover, EventPopover, type DraftPreviewData } from './EventPopover';
+import { AnchoredSurface, DayOverflowPopover, EventPopover, type DraftPreviewData } from './EventPopover';
 import { MonthView } from './MonthView';
 import { ShareCalendarModal } from './ShareCalendarModal';
 import { TimeGridView } from './TimeGridView';
@@ -84,6 +84,7 @@ export default function CalendarPage() {
   const [draftPreview, setDraftPreview] = useState<DraftPreviewData | null>(null);
   const [overflowPopover, setOverflowPopover] = useState<{ day: Date; events: CalendarOccurrence[]; rect: DOMRect } | null>(null);
   const [floatingComposer, setFloatingComposer] = useState<{ open: boolean; mode: 'create' | 'edit'; eventId: number | null; initial: EventFormValues } | null>(null);
+  const [pendingDragScope, setPendingDragScope] = useState<{ ev: CalendarOccurrence; newStartAt: number; newEndAt: number } | null>(null);
 
   const [calModal, setCalModal] = useState<{ open: boolean; calendar: CalendarRecord | null }>({ open: false, calendar: null });
   const [deletingCal, setDeletingCal] = useState<CalendarRecord | null>(null);
@@ -151,6 +152,7 @@ export default function CalendarPage() {
         endDate: toLocalDateInput(endDateObj),
         endTime: `${pad2(endDateObj.getHours())}:${pad2(endDateObj.getMinutes())}`,
         timezone: localTimezone(),
+        rrule: null,
         freq: 'NONE',
         endType: 'never',
         untilDate: '',
@@ -208,7 +210,11 @@ export default function CalendarPage() {
 
   const handleMoveOrResizeEvent = useCallback(
     (ev: CalendarOccurrence, newStartAt: number, newEndAt: number) => {
-      updateEvent.mutate({ id: ev.eventId, payload: { startAt: newStartAt, endAt: newEndAt } });
+      if (ev.isRecurring || ev.rrule || ev.recurrenceParentId != null) {
+        setPendingDragScope({ ev, newStartAt, newEndAt });
+        return;
+      }
+      updateEvent.mutate({ id: ev.eventId, payload: { startAt: newStartAt, endAt: newEndAt, scope: 'all' } });
     },
     [updateEvent],
   );
@@ -322,7 +328,15 @@ export default function CalendarPage() {
   const savingEvent = createEvent.isPending || updateEvent.isPending;
   const savingCal = createCalendar.isPending || updateCalendar.isPending;
 
-  const submitEventForm = (mode: 'create' | 'edit', eventId: number | null, values: EventFormValues, rrule: string | null, onDone: () => void) => {
+  const submitEventForm = (
+    mode: 'create' | 'edit',
+    eventId: number | null,
+    values: EventFormValues,
+    rrule: string | null,
+    onDone: () => void,
+    scope: 'single' | 'all' = 'all',
+    instanceStartAt?: number,
+  ) => {
     const startAt = values.allDay ? parseDateInputUtc(values.startDate) : parseLocalDateTime(values.startDate, values.startTime).getTime();
     const endAt = values.allDay ? parseDateInputUtc(values.endDate) + MS_DAY : parseLocalDateTime(values.endDate, values.endTime).getTime();
     const payload = {
@@ -335,6 +349,7 @@ export default function CalendarPage() {
       allDay: values.allDay,
       timezone: values.allDay ? 'UTC' : values.timezone,
       rrule,
+      ...(mode === 'edit' ? { scope, instanceStartAt } : {}),
     };
     if (mode === 'edit' && eventId != null) {
       updateEvent.mutate({ id: eventId, payload }, { onSuccess: onDone });
@@ -530,19 +545,78 @@ export default function CalendarPage() {
             initial: form,
           });
         }}
-        onSubmit={(values, rrule) => {
+        onSubmit={(values, rrule, scope) => {
+          const ev = popover?.kind === 'edit' ? popover.event : null;
           submitEventForm(
             popover?.kind === 'edit' ? 'edit' : 'create',
-            popover?.kind === 'edit' ? popover.event.eventId : null,
+            ev?.eventId ?? null,
             values,
             rrule,
             closePopover,
+            scope ?? 'all',
+            ev?.instanceStartAt ?? ev?.startAt,
           );
         }}
-        onDelete={(ev) => {
-          deleteEvent.mutate(ev.eventId, { onSuccess: closePopover });
+        onDelete={(ev, scope) => {
+          deleteEvent.mutate(
+            { id: ev.eventId, scope: scope ?? 'all', instanceStartAt: ev.instanceStartAt ?? ev.startAt },
+            { onSuccess: closePopover },
+          );
         }}
       />
+
+      {/* Non-blocking scope prompt after dragging/resizing a recurring event */}
+      <AnchoredSurface
+        open={!!pendingDragScope}
+        anchorRect={null}
+        onClose={() => setPendingDragScope(null)}
+        width={320}
+        ariaLabel="Move recurring event"
+      >
+        {pendingDragScope && (
+          <div className="space-y-3 p-4">
+            <div className="text-sm font-semibold text-fg">Move recurring event</div>
+            <p className="text-xs text-muted">
+              Apply this change to “{pendingDragScope.ev.title}” only, or to the entire series?
+            </p>
+            <div className="flex flex-col gap-1.5">
+              <Button
+                variant="primary"
+                size="sm"
+                className="justify-center"
+                onClick={() => {
+                  const { ev, newStartAt, newEndAt } = pendingDragScope;
+                  setPendingDragScope(null);
+                  updateEvent.mutate({
+                    id: ev.eventId,
+                    payload: { startAt: newStartAt, endAt: newEndAt, scope: 'single', instanceStartAt: ev.instanceStartAt ?? ev.startAt },
+                  });
+                }}
+              >
+                This event only
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="justify-center"
+                onClick={() => {
+                  const { ev, newStartAt, newEndAt } = pendingDragScope;
+                  setPendingDragScope(null);
+                  updateEvent.mutate({
+                    id: ev.eventId,
+                    payload: { startAt: newStartAt, endAt: newEndAt, scope: 'all' },
+                  });
+                }}
+              >
+                All events in series
+              </Button>
+              <Button variant="ghost" size="sm" className="justify-center" onClick={() => setPendingDragScope(null)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+      </AnchoredSurface>
 
       {/* Non-blocking "+N more" Overflow Popover */}
       <DayOverflowPopover

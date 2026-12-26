@@ -735,6 +735,7 @@ export function occurrenceToFormValues(ev: CalendarOccurrence): EventFormValues 
     endDate,
     endTime,
     timezone: ev.timezone || localTimezone(),
+    rrule: ev.rrule,
     freq,
     endType,
     untilDate,
