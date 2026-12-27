@@ -1,8 +1,8 @@
 // Sign in (with optional TOTP), sign out, session info, and owner recovery with ENCRYPTION_KEY.
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppBindings } from '../types';
-import { body } from '../lib/validate';
-import { loginSchema, recoverSchema, totpSchema } from '../../shared/schemas';
+import { body, intParam } from '../lib/validate';
+import { loginSchema, oauthStartSchema, recoverSchema, totpSchema } from '../../shared/schemas';
 import { isSetupComplete, loadSettings } from '../db/settings';
 import { first } from '../db/db';
 import { createSession, destroySession, ensureCsrfCookie } from '../auth/session';
@@ -11,12 +11,36 @@ import { clientIp } from '../auth/middleware';
 import { DUMMY_HASH, verifyPassword } from '../lib/password';
 import { decrypt, safeEqual } from '../lib/crypto';
 import { hashRecoveryCode, matchTotpStep } from '../lib/totp';
-import { HttpError, unauthorized } from '../lib/errors';
+import { errorMessage, HttpError, unauthorized } from '../lib/errors';
 import { parseJson } from '../lib/json';
 import { changePassword, invalidLogin, ownerUser, touchLogin, type UserRow } from '../services/users';
+import {
+  beginOAuthFlow,
+  completeOAuthCallback,
+  consumeOAuthState,
+  findLinkedUserForLogin,
+  linkOAuthAccount,
+  listPublicOAuthConfig,
+} from '../services/oauth';
 import { audit } from '../services/audit';
 
 export const auth = new Hono<AppBindings>();
+
+function safeNextPath(next?: string | null): string {
+  return next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+}
+
+async function completeLoginSession(c: Context<AppBindings>, user: UserRow, ip: string, details?: Record<string, unknown>) {
+  await clearFailures(c.env.DB, accountKey('login', user.email));
+  const mfa = !!user.totp_enabled;
+  await createSession(c, user.id, mfa);
+  if (!mfa) {
+    await touchLogin(c.env.DB, user.id);
+    await rememberLogin(c.env.DB, user.id, ip);
+    await audit(c.env.DB, { userId: user.id, action: 'auth.login', details: details ?? null, ip });
+  }
+  return { mfaRequired: mfa, mustChangePassword: !!user.must_change_password };
+}
 
 auth.get('/session', async (c) => {
   ensureCsrfCookie(c);
@@ -58,15 +82,92 @@ auth.post('/login', async (c) => {
     if (user && ok && user.status !== 'active') throw new HttpError(403, 'disabled', 'This account is disabled. Ask an admin.');
     throw invalidLogin();
   }
-  await clearFailures(c.env.DB, accountKey('login', email));
-  const mfa = !!user.totp_enabled;
-  await createSession(c, user.id, mfa);
-  if (!mfa) {
-    await touchLogin(c.env.DB, user.id);
-    await rememberLogin(c.env.DB, user.id, ip);
-    await audit(c.env.DB, { userId: user.id, action: 'auth.login', ip });
+  const result = await completeLoginSession(c, user, ip);
+  return c.json({ ok: true, ...result });
+});
+
+auth.get('/oauth/providers', async (c) => {
+  return c.json(await listPublicOAuthConfig(c.env.DB, c.get('settings')));
+});
+
+auth.post('/oauth/:providerId/start', async (c) => {
+  const ip = clientIp(c);
+  await assertNotLimited(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
+  const input = await body(c, oauthStartSchema).catch(() => ({ next: undefined }));
+  const nextPath = safeNextPath(input.next);
+  return c.json(
+    await beginOAuthFlow(c.env.DB, intParam(c, 'providerId'), {
+      intent: 'login',
+      userId: null,
+      reqUrl: c.req.url,
+      nextPath,
+    }),
+  );
+});
+
+auth.get('/oauth/callback', async (c) => {
+  const code = c.req.query('code') ?? '';
+  const state = c.req.query('state') ?? '';
+  const oauthError = c.req.query('error');
+  const oauthErrorDesc = c.req.query('error_description');
+  const redirectError = (path: string, message: string) =>
+    c.redirect(`${path}?oauth_error=${encodeURIComponent(message)}`, 302);
+
+  if (oauthError) {
+    const stateRow = state ? await consumeOAuthState(c.env.DB, state) : null;
+    const target = stateRow?.intent === 'link' ? '/settings/security' : '/login';
+    const message = oauthError === 'access_denied' ? 'Sign-in was cancelled.' : oauthErrorDesc || 'OAuth authorization failed.';
+    return redirectError(target, message);
   }
-  return c.json({ ok: true, mfaRequired: mfa, mustChangePassword: !!user.must_change_password });
+
+  if (!code || !state) {
+    return redirectError('/login', 'Missing OAuth authorization response.');
+  }
+
+  let outcome;
+  try {
+    outcome = await completeOAuthCallback(c.env, code, state);
+  } catch (e) {
+    return redirectError('/login', errorMessage(e));
+  }
+
+  const { stateRow, provider, identity } = outcome;
+  const ip = clientIp(c);
+
+  if (stateRow.intent === 'link') {
+    const user = c.get('user');
+    const session = c.get('session');
+    if (!user || session?.mfaPending || user.id !== stateRow.user_id) {
+      return redirectError('/login', 'Sign in first to finish linking your OAuth account.');
+    }
+    try {
+      await linkOAuthAccount(c.env.DB, user.id, provider.id, identity);
+      await audit(c.env.DB, {
+        userId: user.id,
+        action: 'account.oauth_linked',
+        target: provider.name,
+        details: { email: identity.email },
+        ip,
+      });
+      return c.redirect('/settings/security?oauth_linked=1', 302);
+    } catch (e) {
+      return redirectError('/settings/security', errorMessage(e));
+    }
+  }
+
+  const linkedUser = await findLinkedUserForLogin(c.env.DB, provider.id, identity.providerUserId);
+  if (!linkedUser) {
+    return redirectError(
+      '/login',
+      `No OpenInbox account is linked to this ${provider.name} account. Sign in first and link it under Settings → Security.`,
+    );
+  }
+  if (linkedUser.status !== 'active') {
+    return redirectError('/login', 'This account is disabled. Ask an admin.');
+  }
+
+  await completeLoginSession(c, linkedUser, ip, { method: 'oauth', provider: provider.name });
+  return c.redirect(safeNextPath(stateRow.next_path), 302);
 });
 
 auth.post('/2fa', async (c) => {

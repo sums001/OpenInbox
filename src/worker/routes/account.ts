@@ -18,6 +18,7 @@ import { newApiKey } from '../auth/api-key';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { getOrGenerateVapidKeys, notifyUser } from '../services/webpush';
+import { beginOAuthFlow, listUserOAuthStatuses, unlinkOAuthAccount } from '../services/oauth';
 
 export const account = new Hono<AppBindings>();
 
@@ -75,6 +76,33 @@ account.post('/2fa/disable', async (c) => {
   if (!row || !(await verifyPassword(current, row.password_hash))) throw new HttpError(400, 'wrong_password', 'Your password is not correct.');
   await run(c.env.DB, 'UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL WHERE id = ?', user.id);
   await audit(c.env.DB, { userId: user.id, action: 'account.2fa_disabled', ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
+account.get('/oauth', async (c) => {
+  const user = currentUser(c);
+  return c.json({
+    oauthOnly: user.oauthOnly,
+    providers: await listUserOAuthStatuses(c.env.DB, user.id),
+  });
+});
+
+account.post('/oauth/:providerId/link', async (c) => {
+  const user = currentUser(c);
+  const r = await beginOAuthFlow(c.env.DB, intParam(c, 'providerId'), {
+    intent: 'link',
+    userId: user.id,
+    reqUrl: c.req.url,
+    nextPath: '/settings/security',
+  });
+  return c.json(r);
+});
+
+account.delete('/oauth/:providerId', async (c) => {
+  const user = currentUser(c);
+  const providerId = intParam(c, 'providerId');
+  await unlinkOAuthAccount(c.env.DB, user.id, providerId);
+  await audit(c.env.DB, { userId: user.id, action: 'account.oauth_unlinked', target: String(providerId), ip: clientIp(c) });
   return c.json({ ok: true });
 });
 

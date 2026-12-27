@@ -3,9 +3,10 @@ import type { Env } from '../env';
 import type { AppSettings } from '../db/settings';
 import { all, first, run } from '../db/db';
 import { decrypt, encrypt, fromBase64Url, randomToken, toBase64Url } from '../lib/crypto';
-import { badRequest, HttpError, notFound } from '../lib/errors';
+import { badRequest, conflict, HttpError, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
 import { detectOAuthBrand, type OAuthBrand } from '../../shared/oauth';
+import type { UserRow } from './users';
 
 const STATE_TTL_MS = 10 * 60_000;
 const DISCOVERY_TTL_MS = 10 * 60_000;
@@ -467,4 +468,136 @@ export async function deleteOAuthProvider(db: D1Database, settings: AppSettings,
 
   await run(db, 'DELETE FROM oauth_providers WHERE id = ?', id);
   return existing.name;
+}
+
+// Public config & user account linking -------------------------------------------------------------
+
+export async function listPublicOAuthConfig(db: D1Database, settings: AppSettings) {
+  const rows = await all<Pick<OAuthProviderRow, 'id' | 'name' | 'issuer_url' | 'authorization_url'>>(
+    db,
+    'SELECT id, name, issuer_url, authorization_url FROM oauth_providers WHERE enabled = 1 ORDER BY created_at ASC',
+  );
+  return {
+    oauthOnly: settings.oauthOnly === 'on',
+    providers: rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      brand: detectOAuthBrand({ name: r.name, issuerUrl: r.issuer_url, authorizationUrl: r.authorization_url }),
+    })),
+  };
+}
+
+export interface UserOAuthProviderSummary {
+  id: number;
+  name: string;
+  brand: OAuthBrand;
+  enabled: boolean;
+  linked: {
+    email: string | null;
+    displayName: string | null;
+    createdAt: number;
+    lastUsedAt: number | null;
+  } | null;
+}
+
+export async function listUserOAuthStatuses(db: D1Database, userId: number): Promise<UserOAuthProviderSummary[]> {
+  const rows = await all<
+    Pick<OAuthProviderRow, 'id' | 'name' | 'enabled' | 'issuer_url' | 'authorization_url'> & {
+      link_id: number | null;
+      link_email: string | null;
+      link_display_name: string | null;
+      link_created_at: number | null;
+      link_last_used_at: number | null;
+    }
+  >(
+    db,
+    `SELECT p.id, p.name, p.enabled, p.issuer_url, p.authorization_url,
+            a.id AS link_id, a.email AS link_email, a.display_name AS link_display_name,
+            a.created_at AS link_created_at, a.last_used_at AS link_last_used_at
+       FROM oauth_providers p
+       LEFT JOIN oauth_accounts a ON a.provider_id = p.id AND a.user_id = ?
+      WHERE p.enabled = 1 OR a.id IS NOT NULL
+      ORDER BY p.created_at ASC`,
+    userId,
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    brand: detectOAuthBrand({ name: r.name, issuerUrl: r.issuer_url, authorizationUrl: r.authorization_url }),
+    enabled: !!r.enabled,
+    linked: r.link_id !== null
+      ? {
+          email: r.link_email,
+          displayName: r.link_display_name,
+          createdAt: r.link_created_at ?? 0,
+          lastUsedAt: r.link_last_used_at,
+        }
+      : null,
+  }));
+}
+
+export async function linkOAuthAccount(
+  db: D1Database,
+  userId: number,
+  providerId: number,
+  identity: OAuthIdentity,
+): Promise<void> {
+  const existing = await first<{ user_id: number }>(
+    db,
+    'SELECT user_id FROM oauth_accounts WHERE provider_id = ? AND provider_user_id = ?',
+    providerId,
+    identity.providerUserId,
+  );
+  if (existing && existing.user_id !== userId) {
+    throw conflict('This external account is already linked to another OpenInbox user.', 'oauth_already_linked');
+  }
+  const now = Date.now();
+  await run(
+    db,
+    `INSERT INTO oauth_accounts (id, user_id, provider_id, provider_user_id, email, display_name, created_at, last_used_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_id, provider_id) DO UPDATE SET
+       provider_user_id = excluded.provider_user_id,
+       email = excluded.email,
+       display_name = excluded.display_name,
+       last_used_at = excluded.last_used_at`,
+    newId(),
+    userId,
+    providerId,
+    identity.providerUserId,
+    identity.email,
+    identity.displayName,
+    now,
+    now,
+  );
+}
+
+export async function unlinkOAuthAccount(db: D1Database, userId: number, providerId: number): Promise<void> {
+  const target = await first<{ id: number }>(
+    db,
+    'SELECT id FROM oauth_accounts WHERE user_id = ? AND provider_id = ?',
+    userId,
+    providerId,
+  );
+  if (!target) throw notFound('Linked OAuth account not found.');
+  await run(db, 'DELETE FROM oauth_accounts WHERE id = ? AND user_id = ?', target.id, userId);
+}
+
+export async function findLinkedUserForLogin(
+  db: D1Database,
+  providerId: number,
+  providerUserId: string,
+): Promise<UserRow | null> {
+  const row = await first<UserRow & { link_id: number }>(
+    db,
+    `SELECT u.*, a.id AS link_id
+       FROM oauth_accounts a
+       JOIN users u ON u.id = a.user_id
+      WHERE a.provider_id = ? AND a.provider_user_id = ?`,
+    providerId,
+    providerUserId,
+  );
+  if (!row) return null;
+  await run(db, 'UPDATE oauth_accounts SET last_used_at = ? WHERE id = ?', Date.now(), row.link_id);
+  return row;
 }
