@@ -30,11 +30,24 @@ CREATE TABLE oauth_accounts (
 );
 CREATE INDEX oauth_accounts_user ON oauth_accounts (user_id);
 
+CREATE TABLE oauth_invites (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,      -- SHA-256 hex of raw invite token
+  created_by INTEGER REFERENCES users (id) ON DELETE SET NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX oauth_invites_user ON oauth_invites (user_id);
+CREATE INDEX oauth_invites_expiry ON oauth_invites (expires_at);
+
 CREATE TABLE oauth_states (
   state TEXT PRIMARY KEY,
   provider_id INTEGER NOT NULL REFERENCES oauth_providers (id) ON DELETE CASCADE,
-  user_id INTEGER REFERENCES users (id) ON DELETE CASCADE, -- non-null when linking an authenticated user
-  intent TEXT NOT NULL CHECK (intent IN ('login', 'link')),
+  user_id INTEGER REFERENCES users (id) ON DELETE CASCADE, -- non-null when linking or accepting an invite
+  invite_id INTEGER REFERENCES oauth_invites (id) ON DELETE CASCADE,
+  intent TEXT NOT NULL CHECK (intent IN ('login', 'link', 'invite')),
   code_verifier TEXT NOT NULL,
   redirect_uri TEXT NOT NULL,
   next_path TEXT,

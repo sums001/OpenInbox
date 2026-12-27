@@ -2,7 +2,7 @@
 import type { Env } from '../env';
 import type { AppSettings } from '../db/settings';
 import { all, first, run } from '../db/db';
-import { decrypt, encrypt, fromBase64Url, randomToken, toBase64Url } from '../lib/crypto';
+import { decrypt, encrypt, fromBase64Url, randomToken, sha256Hex, toBase64Url } from '../lib/crypto';
 import { badRequest, conflict, HttpError, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
 import { detectOAuthBrand, type OAuthBrand } from '../../shared/oauth';
@@ -10,6 +10,7 @@ import type { UserRow } from './users';
 
 const STATE_TTL_MS = 10 * 60_000;
 const DISCOVERY_TTL_MS = 10 * 60_000;
+const INVITE_TTL_MS = 7 * 86_400_000;
 
 export interface OAuthProviderRow {
   id: number;
@@ -30,7 +31,8 @@ export interface OAuthStateRow {
   state: string;
   provider_id: number;
   user_id: number | null;
-  intent: 'login' | 'link';
+  invite_id: number | null;
+  intent: 'login' | 'link' | 'invite';
   code_verifier: string;
   redirect_uri: string;
   next_path: string | null;
@@ -151,7 +153,7 @@ export async function consumeOAuthState(db: D1Database, state: string): Promise<
 export async function beginOAuthFlow(
   db: D1Database,
   providerId: number,
-  opts: { intent: 'login' | 'link'; userId: number | null; reqUrl: string; nextPath?: string | null },
+  opts: { intent: 'login' | 'link' | 'invite'; userId: number | null; inviteId?: number | null; reqUrl: string; nextPath?: string | null },
 ): Promise<{ url: string }> {
   const provider = await first<OAuthProviderRow>(
     db,
@@ -172,9 +174,9 @@ export async function beginOAuthFlow(
     db.prepare('DELETE FROM oauth_states WHERE expires_at < ?').bind(now),
     db
       .prepare(
-        'INSERT INTO oauth_states (state, provider_id, user_id, intent, code_verifier, redirect_uri, next_path, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO oauth_states (state, provider_id, user_id, invite_id, intent, code_verifier, redirect_uri, next_path, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .bind(state, provider.id, opts.userId, opts.intent, codeVerifier, redirectUri, opts.nextPath ?? null, now, now + STATE_TTL_MS),
+      .bind(state, provider.id, opts.userId, opts.inviteId ?? null, opts.intent, codeVerifier, redirectUri, opts.nextPath ?? null, now, now + STATE_TTL_MS),
   ]);
 
   const authUrl = new URL(endpoints.authorizationUrl);
@@ -634,6 +636,125 @@ export async function assertAdminCanEnforceOAuthOnly(db: D1Database, adminUserId
       'admin_not_linked',
     );
   }
+}
+
+// One-time OAuth invite links ----------------------------------------------------------------------
+
+export interface OAuthInviteRecord {
+  inviteId: number;
+  userId: number;
+  email: string;
+  name: string;
+  expiresAt: number;
+}
+
+interface InviteJoinRow {
+  invite_id: number;
+  user_id: number;
+  expires_at: number;
+  used_at: number | null;
+  email: string;
+  name: string;
+  status: 'active' | 'disabled';
+}
+
+export async function hasEnabledOAuthProviders(db: D1Database): Promise<boolean> {
+  const row = await first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM oauth_providers WHERE enabled = 1');
+  return (row?.n ?? 0) > 0;
+}
+
+export async function createOAuthInviteStatements(
+  db: D1Database,
+  userId: number,
+  createdBy: number,
+): Promise<{ statements: D1PreparedStatement[]; token: string; expiresAt: number }> {
+  const token = randomToken(32);
+  const tokenHash = await sha256Hex(token);
+  const now = Date.now();
+  const expiresAt = now + INVITE_TTL_MS;
+  return {
+    token,
+    expiresAt,
+    statements: [
+      db.prepare('DELETE FROM oauth_invites WHERE user_id = ? AND used_at IS NULL').bind(userId),
+      db
+        .prepare('INSERT INTO oauth_invites (id, user_id, token_hash, created_by, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)')
+        .bind(newId(), userId, tokenHash, createdBy, expiresAt, now),
+    ],
+  };
+}
+
+export async function createOAuthInvite(
+  db: D1Database,
+  userId: number,
+  createdBy: number,
+): Promise<{ token: string; expiresAt: number }> {
+  const { statements, token, expiresAt } = await createOAuthInviteStatements(db, userId, createdBy);
+  await db.batch(statements);
+  return { token, expiresAt };
+}
+
+function assertInviteValid(row: InviteJoinRow | null): OAuthInviteRecord {
+  if (!row) throw notFound('This invite link is not valid.', 'invalid_invite');
+  if (row.used_at !== null) throw badRequest('This invite link has already been used. Sign in normally instead.', 'invite_used');
+  if (row.expires_at < Date.now()) throw badRequest('This invite link has expired. Ask an admin for a new one.', 'invite_expired');
+  if (row.status !== 'active') throw new HttpError(403, 'disabled', 'This account is disabled. Ask an admin.');
+  return {
+    inviteId: row.invite_id,
+    userId: row.user_id,
+    email: row.email,
+    name: row.name,
+    expiresAt: row.expires_at,
+  };
+}
+
+export async function validateOAuthInvite(db: D1Database, rawToken: string): Promise<OAuthInviteRecord> {
+  const trimmed = rawToken.trim();
+  if (trimmed.length < 20 || trimmed.length > 120) {
+    throw notFound('This invite link is not valid.', 'invalid_invite');
+  }
+  const tokenHash = await sha256Hex(trimmed);
+  const row = await first<InviteJoinRow>(
+    db,
+    `SELECT i.id AS invite_id, i.user_id, i.expires_at, i.used_at, u.email, u.name, u.status
+       FROM oauth_invites i
+       JOIN users u ON u.id = i.user_id
+      WHERE i.token_hash = ?`,
+    tokenHash,
+  );
+  return assertInviteValid(row);
+}
+
+export async function validateOAuthInviteById(db: D1Database, inviteId: number): Promise<OAuthInviteRecord> {
+  const row = await first<InviteJoinRow>(
+    db,
+    `SELECT i.id AS invite_id, i.user_id, i.expires_at, i.used_at, u.email, u.name, u.status
+       FROM oauth_invites i
+       JOIN users u ON u.id = i.user_id
+      WHERE i.id = ?`,
+    inviteId,
+  );
+  return assertInviteValid(row);
+}
+
+export async function consumeOAuthInvite(db: D1Database, inviteId: number): Promise<UserRow> {
+  const invite = await validateOAuthInviteById(db, inviteId);
+  const now = Date.now();
+  const res = await run(
+    db,
+    'UPDATE oauth_invites SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at >= ?',
+    now,
+    inviteId,
+    now,
+  );
+  if (res.meta.changes === 0) {
+    throw badRequest('This invite link has already been used or expired.', 'invite_used');
+  }
+  const user = await first<UserRow>(db, 'SELECT * FROM users WHERE id = ?', invite.userId);
+  if (!user || user.status !== 'active') {
+    throw new HttpError(403, 'disabled', 'This account is disabled. Ask an admin.');
+  }
+  return user;
 }
 
 export async function findLinkedUserForLogin(

@@ -39,6 +39,7 @@ export async function cleanup(env: Env): Promise<void> {
   await db.batch([
     db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
     db.prepare('DELETE FROM oauth_states WHERE expires_at < ?').bind(now),
+    db.prepare('DELETE FROM oauth_invites WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)').bind(now, now - 7 * DAY),
     db.prepare('DELETE FROM auth_attempts WHERE window_start < ?').bind(now - DAY),
     db.prepare('DELETE FROM known_logins WHERE last_at < ?').bind(now - 365 * DAY),
     db.prepare('DELETE FROM api_idempotency WHERE created_at < ?').bind(now - DAY),
