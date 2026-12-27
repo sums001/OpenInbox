@@ -256,7 +256,7 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await bob.goto(`${APP}/login`);
   await bob.locator('#email').fill('bob@example.com');
   await bob.locator('#password').fill(bobPassword);
-  await bob.getByRole('button', { name: 'Sign in' }).click();
+  await bob.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(bob.getByText('Choose your password')).toBeVisible();
   await bob.locator('#next').fill('bobs own new password');
   await bob.locator('#confirm').fill('bobs own new password');
