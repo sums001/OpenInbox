@@ -128,7 +128,7 @@ export async function beginPasskeyRegistration(db: D1Database, user: SessionUser
     rpID,
     userName: user.email,
     userDisplayName: user.name || user.email,
-    userID: new TextEncoder().encode(String(user.id)),
+    userID: new Uint8Array(new TextEncoder().encode(String(user.id))),
     attestationType: 'none',
     authenticatorSelection: {
       residentKey: 'preferred',
