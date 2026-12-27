@@ -27,13 +27,15 @@ import {
   updateMailboxSchema,
   updateUserSchema,
   notifyWebhookSchema,
+  oauthOnlySchema,
+  oauthProviderSchema,
   type NotifyWebhookInput,
 } from '../../shared/schemas';
 import { all, first, run } from '../db/db';
 import { loadSettings, rawSetting, saveSettings, setRawSetting, type AppSettings } from '../db/settings';
 import { clientIp, currentUser } from '../auth/middleware';
 import { assertWebApp, webOnly } from '../auth/api-key';
-import { badRequest, conflict, errorMessage, HttpError, notFound } from '../lib/errors';
+import { badRequest, conflict, errorMessage, forbidden, HttpError, notFound } from '../lib/errors';
 import { decrypt, encrypt, encryptJson } from '../lib/crypto';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
@@ -42,7 +44,7 @@ import { audit } from '../services/audit';
 import { overview } from '../services/overview';
 import { cloudflareUsage, growthEstimate, storageSummary } from '../services/usage';
 import { checkForUpdate } from '../services/updates';
-import { createUser, deleteUser, listUsers, resetUserPassword, resetUserTotp, updateUser } from '../services/users';
+import { createUser, deleteUser, getUser, listUsers, resetUserPassword, resetUserTotp, updateUser } from '../services/users';
 import {
   addAlias,
   createMailbox,
@@ -84,6 +86,16 @@ import { retryMessage } from '../services/send';
 import { enforceDmarc, fetchLogo, getSenderLogo, removeSenderLogo, setSenderLogo } from '../services/bimi';
 import { noteRecentSenders } from '../services/sender-logos';
 import { avatarFor, HOOK_COLUMNS, imageHash, recordResult, rowToHook, sendHook, type HookRow } from '../services/notify-webhooks';
+import {
+  assertAdminCanEnforceOAuthOnly,
+  createOAuthInvite,
+  createOAuthProvider,
+  deleteOAuthProvider,
+  hasEnabledOAuthProviders,
+  listAdminOAuthProviders,
+  oauthCallbackUrl,
+  updateOAuthProvider,
+} from '../services/oauth';
 import { deleteBlobs } from '../services/threads';
 import { forwardDestinations, forwardRules, moveForwardRule, setForwardRuleEnabled } from '../services/forwarding';
 import { Cloudflare, cfFromEnv, cfToken, DEFAULT_CF_API } from '../cloudflare/client';
@@ -120,7 +132,22 @@ admin.get('/users', async (c) => c.json(await listUsers(c.env.DB)));
 
 admin.post('/users', async (c) => {
   const input = await body(c, createUserSchema);
-  return c.json(await createUser(c.env, currentUser(c), input, clientIp(c)));
+  const settings = await settingsOf(c);
+  if (input.authMode === 'oauth_invite' || settings.oauthOnly === 'on') assertWebApp(c);
+  return c.json(await createUser(c.env, currentUser(c), input, clientIp(c), settings));
+});
+
+admin.post('/users/:id/oauth-invite', webOnly, async (c) => {
+  const actor = currentUser(c);
+  if (!(await hasEnabledOAuthProviders(c.env.DB))) {
+    throw badRequest('Enable at least one OAuth provider before creating an OAuth invite link.', 'no_oauth_providers');
+  }
+  const target = await getUser(c.env.DB, intParam(c, 'id'));
+  if (target.status !== 'active') throw badRequest('Enable this user account before creating an invite link.');
+  if (target.role === 'owner' && actor.id !== target.id) throw forbidden('Only the owner can change the owner account.');
+  const { token, expiresAt } = await createOAuthInvite(c.env.DB, target.id, actor.id);
+  await audit(c.env.DB, { userId: actor.id, action: 'user.oauth_invite_created', target: target.email, ip: clientIp(c) });
+  return c.json({ email: target.email, name: target.name, inviteToken: token, inviteExpiresAt: expiresAt });
 });
 
 admin.patch('/users/:id', async (c) => {
@@ -665,6 +692,11 @@ admin.post('/reencrypt', webOnly, async (c) => {
     await run(db, 'UPDATE providers SET config = ?, webhook_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, p.config)), p.webhook_secret ? await encrypt(env, await decrypt(env, p.webhook_secret)) : null, p.id);
     count++;
   }
+  const oauthProviders = await all<{ id: number; client_secret: string }>(db, 'SELECT id, client_secret FROM oauth_providers');
+  for (const p of oauthProviders) {
+    await run(db, 'UPDATE oauth_providers SET client_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, p.client_secret)), p.id);
+    count++;
+  }
   const users = await all<{ id: number; totp_secret: string }>(db, 'SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL');
   for (const u of users) {
     await run(db, 'UPDATE users SET totp_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, u.totp_secret)), u.id);
@@ -929,4 +961,58 @@ admin.delete('/forwarding/:address', async (c) => {
   if (cf && row?.cf_id && settings.cfAccountId) await deleteDestination(cf, settings.cfAccountId, row.cf_id).catch(() => undefined);
   await run(c.env.DB, 'DELETE FROM forward_destinations WHERE address = ?', address);
   return c.json({ ok: true });
+});
+
+// OAuth 2.0 / OIDC providers -----------------------------------------------------------------------
+
+admin.get('/oauth', async (c) => {
+  const settings = await settingsOf(c);
+  const user = currentUser(c);
+  const [providers, linkedRow] = await Promise.all([
+    listAdminOAuthProviders(c.env.DB),
+    first<{ n: number }>(
+      c.env.DB,
+      'SELECT COUNT(*) AS n FROM oauth_accounts a JOIN oauth_providers p ON p.id = a.provider_id WHERE a.user_id = ? AND p.enabled = 1',
+      user.id,
+    ),
+  ]);
+  return c.json({
+    oauthOnly: settings.oauthOnly === 'on',
+    adminLinked: (linkedRow?.n ?? 0) > 0,
+    callbackUrl: oauthCallbackUrl(c.req.url, settings.appUrl),
+    providers,
+  });
+});
+
+admin.post('/oauth/providers', webOnly, async (c) => {
+  const input = await body(c, oauthProviderSchema);
+  const created = await createOAuthProvider(c.env, input, c.req.url);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_created', target: input.name, ip: clientIp(c) });
+  return c.json(created);
+});
+
+admin.put('/oauth/providers/:id', webOnly, async (c) => {
+  const id = intParam(c, 'id');
+  const input = await body(c, oauthProviderSchema);
+  const settings = await settingsOf(c);
+  await updateOAuthProvider(c.env, settings, id, input, c.req.url);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_updated', target: input.name, ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
+admin.delete('/oauth/providers/:id', webOnly, async (c) => {
+  const id = intParam(c, 'id');
+  const settings = await settingsOf(c);
+  const name = await deleteOAuthProvider(c.env.DB, settings, id);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_deleted', target: name, ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
+admin.post('/oauth/policy', webOnly, async (c) => {
+  const { enabled } = await body(c, oauthOnlySchema);
+  const user = currentUser(c);
+  if (enabled) await assertAdminCanEnforceOAuthOnly(c.env.DB, user.id);
+  await saveSettings(c.env.DB, { oauthOnly: enabled ? 'on' : 'off' });
+  await audit(c.env.DB, { userId: user.id, action: 'oauth.policy_updated', details: { oauthOnly: enabled }, ip: clientIp(c) });
+  return c.json({ ok: true, oauthOnly: enabled });
 });

@@ -9,12 +9,16 @@ export interface SessionUser {
   role: Role;
   mustChangePassword: boolean;
   totpEnabled: boolean;
+  oauthOnly: boolean;
+  hasPassword: boolean;
   preferences: Record<string, unknown>;
 }
 
 export interface SessionInfo {
   id: string;
   mfaPending: boolean;
+  oauthReauthAt: number | null;
+  oauthReauthProvider: string | null;
 }
 
 // The API key behind an /api/v1 request.

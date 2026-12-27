@@ -1,6 +1,7 @@
 // Request validation shared by the Worker (enforced) and the web app (form hints).
 import { z } from 'zod';
 import { API_SCOPES, LABEL_COLORS, PROVIDER_TYPES } from './constants';
+import { isSafeOAuthEndpointUrl } from './oauth';
 
 export const address = z.object({ name: z.string().max(200).default(''), address: z.string().trim().min(3).max(254) });
 const id = z.coerce.number().int().positive();
@@ -46,6 +47,7 @@ export const createUserSchema = z.object({
   newMailbox: z.object({ localPart: z.string().trim().min(1).max(64), domainId: id }).nullable().optional(),
   mailboxIds: z.array(id).max(100).optional(),
   password: z.string().max(256).optional(),
+  authMode: z.enum(['password', 'oauth_invite']).optional(),
 });
 
 export const updateUserSchema = z.object({
@@ -281,14 +283,19 @@ export const devicePushSchema = z.object({
 export const pairDecisionSchema = z.object({ allow: z.boolean(), admin: z.boolean().default(false) });
 export const deviceUpdateSchema = z.object({ admin: z.boolean() });
 
-export const apiKeySchema = z.object({
-  // A key outlives sessions, so creating one asks for the password again.
-  password: z.string().min(1, 'Enter your password.').max(256),
-  name: z.string().trim().min(1, 'Name the key, e.g. the app that uses it.').max(60),
-  scopes: z.array(z.enum(API_SCOPES)).min(1, 'Choose at least one permission.').max(API_SCOPES.length),
-  mailboxIds: z.array(id).max(100).nullable().default(null),
-  expiresInDays: z.number().int().min(1).max(3650).nullable().default(null),
-});
+export const apiKeySchema = z
+  .object({
+    authMethod: z.enum(['password', 'oauth']).default('password'),
+    password: z.string().max(256).optional(),
+    name: z.string().trim().min(1, 'Name the key, e.g. the app that uses it.').max(60),
+    scopes: z.array(z.enum(API_SCOPES)).min(1, 'Choose at least one permission.').max(API_SCOPES.length),
+    mailboxIds: z.array(id).max(100).nullable().default(null),
+    expiresInDays: z.number().int().min(1).max(3650).nullable().default(null),
+  })
+  .refine((x) => x.authMethod === 'oauth' || !!x.password?.length, {
+    message: 'Enter your password.',
+    path: ['password'],
+  });
 
 // Recipients as "ann@example.com" or { name, address }.
 const recipient = z.union([z.string().trim().min(3).max(254).transform((a) => ({ name: '', address: a })), address]);
@@ -353,5 +360,48 @@ export const pushSubscriptionSchema = z.object({
 
 export const pushUnsubscribeSchema = z.object({
   endpoint: z.string().trim().max(1000),
+});
+
+function isOAuthUrl(value: string): boolean {
+  return isSafeOAuthEndpointUrl(value, true);
+}
+
+const optionalOAuthUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => v === '' || isOAuthUrl(v), 'Use an https:// URL (or http://localhost for local testing).')
+  .transform((v) => (v === '' ? null : v))
+  .nullable()
+  .optional();
+
+export const oauthProviderSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Enter a provider name.').max(60),
+    enabled: z.boolean().default(true),
+    clientId: z.string().trim().min(1, 'Enter the Client ID.').max(500),
+    clientSecret: z.string().trim().max(2000).optional(),
+    issuerUrl: optionalOAuthUrl,
+    authorizationUrl: optionalOAuthUrl,
+    tokenUrl: optionalOAuthUrl,
+    userinfoUrl: optionalOAuthUrl,
+    scopes: z.string().trim().max(500).default('openid profile email'),
+  })
+  .refine((p) => !!(p.issuerUrl || (p.authorizationUrl && p.tokenUrl)), {
+    message: 'Provide an OIDC Issuer URL, or both Authorization URL and Token URL.',
+    path: ['issuerUrl'],
+  });
+
+export const oauthStartSchema = z.object({
+  next: z.string().max(500).optional(),
+  inviteToken: z.string().trim().min(20).max(120).optional(),
+});
+
+export const oauthOnlySchema = z.object({
+  enabled: z.boolean(),
+});
+
+export const oauthReauthSchema = z.object({
+  returnTo: z.string().max(500).optional(),
 });
 

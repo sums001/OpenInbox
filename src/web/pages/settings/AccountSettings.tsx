@@ -1,17 +1,20 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { renderSVG } from 'uqr';
-import { Bell, Inbox, KeyRound, Laptop, LayoutGrid, Monitor, Moon, Shield, Smartphone, Sun, Trash } from 'lucide-react';
+import { Bell, Inbox, KeyRound, Laptop, LayoutGrid, Link2, Monitor, Moon, Shield, Smartphone, Sun, Trash } from 'lucide-react';
 import { del, get, patch, post, errorText } from '../../lib/api';
-import { timeAgo } from '../../lib/format';
+import { listDate, timeAgo } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
-import { useRefreshSession, useUser } from '../../lib/session';
+import { useRefreshSession, useSession, useUser } from '../../lib/session';
 import { useTheme } from '../../lib/theme';
+import type { UserOAuthProviderStatus } from '../../lib/types';
 import { storageGet, storageSet } from '../../lib/utils';
+import { OAuthBrandIcon } from '../../components/OAuthBrandIcon';
 import { Button } from '../../components/ui/button';
 import { Field, Input, PasswordInput, SegmentedControl, Switch } from '../../components/ui/form';
 import { Alert, Badge, Card, CardHeader, CopyButton, PageHeader } from '../../components/ui/misc';
-import { Dialog, useToast } from '../../components/ui/overlay';
+import { ConfirmDialog, Dialog, useToast } from '../../components/ui/overlay';
 import { PasswordStrength } from '../../components/PasswordStrength';
 import {
   getCurrentPushSubscription,
@@ -45,11 +48,22 @@ export function AppearanceSettings() {
 }
 
 export function SecuritySettings() {
+  const { data: session } = useSession();
+  const user = session?.user;
+  const hidePassword = !!session?.oauthOnly || !user?.hasPassword;
   return (
     <div className="space-y-6">
-      <PageHeader title="Security" description="Your password and two-factor authentication." />
-      <Password />
+      <PageHeader
+        title="Security"
+        description={
+          hidePassword
+            ? 'Two-factor authentication and linked OAuth accounts.'
+            : 'Your password, two-factor authentication, and linked OAuth accounts.'
+        }
+      />
+      {!hidePassword && <Password />}
       <TwoFactor />
+      <OAuthAccounts />
     </div>
   );
 }
@@ -431,6 +445,182 @@ function TwoFactor() {
           <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
         </Field>
       </Dialog>
+    </Card>
+  );
+}
+
+function OAuthAccounts() {
+  const user = useUser();
+  const refresh = useRefreshSession();
+  const toast = useToast();
+  const [params, setParams] = useSearchParams();
+  const [callbackError, setCallbackError] = useState('');
+  const [linkingId, setLinkingId] = useState<number | null>(null);
+  const [unlinking, setUnlinking] = useState<UserOAuthProviderStatus | null>(null);
+  const { run, busy } = useAction();
+
+  const q = useQuery({
+    queryKey: ['account-oauth'],
+    queryFn: () => get<{ oauthOnly: boolean; providers: UserOAuthProviderStatus[] }>('/account/oauth'),
+  });
+
+  useEffect(() => {
+    const linked = params.get('oauth_linked');
+    const err = params.get('oauth_error');
+    if (!linked && !err) return;
+    if (linked === '1') {
+      toast.success('OAuth account linked');
+      q.refetch();
+      refresh();
+    }
+    if (err) {
+      setCallbackError(err);
+    }
+    const next = new URLSearchParams(params);
+    next.delete('oauth_linked');
+    next.delete('oauth_error');
+    setParams(next, { replace: true });
+  }, [params, setParams, toast, q, refresh]);
+
+  const providers = q.data?.providers ?? [];
+  const linkedActiveCount = providers.filter((p) => p.enabled && p.linked).length;
+  const linkedTotalCount = providers.filter((p) => p.linked).length;
+  const oauthOnly = !!(q.data?.oauthOnly ?? user?.oauthOnly);
+  const isLastLocked = (p: UserOAuthProviderStatus) =>
+    oauthOnly && !!p.linked && (linkedTotalCount <= 1 || (p.enabled && linkedActiveCount <= 1));
+
+  const startLink = async (providerId: number) => {
+    setLinkingId(providerId);
+    setCallbackError('');
+    try {
+      const r = await post<{ url: string }>(`/account/oauth/${providerId}/link`);
+      window.location.assign(r.url);
+    } catch (e) {
+      toast.error(errorText(e));
+      setLinkingId(null);
+    }
+  };
+
+  const confirmUnlink = () => {
+    if (!unlinking) return;
+    run(
+      'unlink-oauth',
+      () =>
+        del(`/account/oauth/${unlinking.id}`).then(async () => {
+          setUnlinking(null);
+          await q.refetch();
+          await refresh();
+        }),
+      'OAuth account unlinked',
+    );
+  };
+
+  const handleToggleOAuthOnly = (enabled: boolean) => {
+    run(
+      'toggle-oauth-only',
+      () =>
+        post('/account/oauth/oauth-only', { enabled }).then(async () => {
+          await q.refetch();
+          await refresh();
+        }),
+      enabled ? 'OAuth-only login enabled' : 'OAuth-only login disabled',
+    );
+  };
+
+  return (
+    <Card>
+      <CardHeader
+        icon={<Link2 className="h-5 w-5" />}
+        title="OAuth / Linked accounts"
+        description="Link an external identity provider to sign in without a password."
+      />
+      {callbackError && (
+        <div className="px-5 pt-4">
+          <Alert tone="danger">{callbackError}</Alert>
+        </div>
+      )}
+      {providers.length > 0 ? (
+        <div className="divide-y divide-border">
+          {providers.map((p) => {
+            const locked = isLastLocked(p);
+            return (
+              <div key={p.id} className="flex items-center gap-3 px-5 py-3">
+                <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-border bg-surface-2">
+                  <OAuthBrandIcon brand={p.brand} className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-fg">
+                    <span className="truncate">{p.name}</span>
+                    {p.linked && <Badge tone="success">Linked</Badge>}
+                    {!p.enabled && <Badge tone="neutral">Disabled</Badge>}
+                  </div>
+                  <div className="truncate text-xs text-muted">
+                    {p.linked
+                      ? `${p.linked.email || p.linked.displayName || 'Linked account'} · linked ${listDate(p.linked.createdAt)}${p.linked.lastUsedAt ? ` · last used ${timeAgo(p.linked.lastUsedAt)}` : ''}`
+                      : 'Not linked'}
+                  </div>
+                </div>
+                {p.linked ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon={<Trash className="h-3.5 w-3.5" />}
+                    disabled={locked}
+                    title={locked ? 'Turn off OAuth-only login before unlinking your last active OAuth account.' : undefined}
+                    onClick={() => setUnlinking(p)}
+                  >
+                    Unlink
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={linkingId === p.id}
+                    disabled={linkingId !== null}
+                    onClick={() => startLink(p.id)}
+                  >
+                    Link
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="px-5 py-4 text-sm text-muted">
+          No OAuth providers have been enabled by an administrator yet.
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-4 border-t border-border px-5 py-4">
+        <div>
+          <div className="text-sm font-medium">OAuth login only</div>
+          <div className="text-xs text-muted">
+            {linkedActiveCount === 0 && !oauthOnly
+              ? 'Link at least one OAuth account to enable OAuth-only login.'
+              : oauthOnly && linkedActiveCount <= 1
+                ? 'Password login is disabled. Turn this off before unlinking your last active OAuth account.'
+                : 'Require a linked OAuth account to sign in and reject password login attempts.'}
+          </div>
+        </div>
+        <Switch
+          checked={oauthOnly}
+          disabled={(!oauthOnly && linkedActiveCount === 0) || busy === 'toggle-oauth-only'}
+          onChange={handleToggleOAuthOnly}
+          label="OAuth login only"
+        />
+      </div>
+
+      <ConfirmDialog
+        open={!!unlinking}
+        onClose={() => setUnlinking(null)}
+        onConfirm={confirmUnlink}
+        title={`Unlink ${unlinking?.name ?? ''}?`}
+        confirmLabel="Unlink"
+        danger
+        loading={busy === 'unlink-oauth'}
+      >
+        You will no longer be able to sign in with this {unlinking?.name ?? 'OAuth'} account.
+      </ConfirmDialog>
     </Card>
   );
 }
