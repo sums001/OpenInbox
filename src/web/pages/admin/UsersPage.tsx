@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, AtSign, ChevronRight, CircleCheck, Clock, Copy, Crown, KeyRound, Minus, Search, ShieldCheck, ShieldOff, UserPlus, UsersRound } from 'lucide-react';
+import { ArrowLeft, AtSign, ChevronRight, CircleCheck, Clock, Copy, Crown, KeyRound, Link2, Minus, Search, ShieldCheck, ShieldOff, UserPlus, UsersRound } from 'lucide-react';
 import { del, get, patch, post, put, errorText } from '../../lib/api';
-import { timeAgo } from '../../lib/format';
+import { fullDate, timeAgo } from '../../lib/format';
 import { useAction, useInvalidate } from '../../lib/hooks';
 import { useUser } from '../../lib/session';
 import { cn, copyText } from '../../lib/utils';
-import type { DomainInfo, MailboxAdmin, UserSummary } from '../../lib/types';
+import type { AdminOAuthSettings, DomainInfo, MailboxAdmin, UserSummary } from '../../lib/types';
 import { Button } from '../../components/ui/button';
 import { AddressInput, ChoiceCards, Field, Input, SegmentedControl, Select, Switch, Tick } from '../../components/ui/form';
 import { Alert, Avatar, Badge, Card, CardHeader, CopyButton, EmptyState, PageHeader, PageSpinner } from '../../components/ui/misc';
@@ -17,8 +17,15 @@ const grid = 'grid grid-cols-[minmax(0,1fr)_20px] items-center gap-4 px-5 md:gri
 
 type RoleFilter = 'all' | 'admins' | 'members' | 'disabled';
 
+type OnboardingSecret =
+  | { kind: 'password'; name: string; email: string; password: string }
+  | { kind: 'invite'; name: string; email: string; inviteToken: string; inviteExpiresAt: number };
+
 function useUsers() {
   return useQuery({ queryKey: ['admin', 'users'], queryFn: () => get<UserSummary[]>('/admin/users') });
+}
+function useOAuthAdmin() {
+  return useQuery({ queryKey: ['admin', 'oauth'], queryFn: () => get<AdminOAuthSettings>('/admin/oauth') });
 }
 function useRefresh() {
   const invalidate = useInvalidate();
@@ -42,11 +49,15 @@ export function UsersPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const users = useUsers();
+  const oauth = useOAuthAdmin();
+  const { run, busy } = useAction();
   const [creating, setCreating] = useState(false);
-  const [secret, setSecret] = useState<{ name: string; email: string; password: string } | null>(null);
+  const [secret, setSecret] = useState<OnboardingSecret | null>(null);
   const [filter, setFilter] = useState('');
   const [role, setRole] = useState<RoleFilter>('all');
   const refresh = useRefresh();
+  const oauthOnly = !!oauth.data?.oauthOnly;
+  const hasOAuthProviders = (oauth.data?.providers ?? []).some((p) => p.enabled);
   const list = useMemo(() => users.data ?? [], [users.data]);
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -115,43 +126,77 @@ export function UsersPage() {
               <span>Last sign-in</span>
               <span />
             </div>
-            {shown.map((u) => (
-              <button key={u.id} type="button" onClick={() => navigate(`/admin/users/${u.id}`)} className={cn(grid, 'min-h-[58px] w-full border-b border-border py-2 text-left text-[13px] transition-colors last:border-b-0 hover:bg-surface-2')}>
-                <div className="flex min-w-0 items-center gap-3">
-                  <Avatar name={u.name} address={u.email} size={32} />
-                  <div className="min-w-0 leading-snug">
-                    <div className="flex items-center gap-1.5 truncate font-semibold">
-                      <span className="truncate">{u.name || u.email}</span>
-                      {u.id === me?.id && <span className="font-normal text-faint">(you)</span>}
-                      {u.status === 'disabled' && (
-                        <Badge tone="danger" pill>
-                          Disabled
-                        </Badge>
-                      )}
+            {shown.map((u) => {
+              const canInvite = hasOAuthProviders && u.status === 'active' && (u.role !== 'owner' || u.id === me?.id);
+              return (
+                <div
+                  key={u.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => navigate(`/admin/users/${u.id}`)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      navigate(`/admin/users/${u.id}`);
+                    }
+                  }}
+                  className={cn(grid, 'min-h-[58px] w-full cursor-pointer border-b border-border py-2 text-left text-[13px] transition-colors last:border-b-0 hover:bg-surface-2')}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Avatar name={u.name} address={u.email} size={32} />
+                    <div className="min-w-0 leading-snug">
+                      <div className="flex items-center gap-1.5 truncate font-semibold">
+                        <span className="truncate">{u.name || u.email}</span>
+                        {u.id === me?.id && <span className="font-normal text-faint">(you)</span>}
+                        {u.status === 'disabled' && (
+                          <Badge tone="danger" pill>
+                            Disabled
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="truncate text-[12.5px] text-muted">{u.email}</div>
                     </div>
-                    <div className="truncate text-[12.5px] text-muted">{u.email}</div>
                   </div>
+                  <span className="hidden md:block">
+                    <RoleChip role={u.role} />
+                  </span>
+                  <span className={cn('hidden truncate text-[12.5px] md:block', u.mailboxes.length ? 'text-muted' : 'text-faint')}>
+                    {u.mailboxes.length ? (
+                      <>
+                        {u.mailboxes[0].address}
+                        {u.mailboxes.length > 1 && <span className="text-faint"> +{u.mailboxes.length - 1}</span>}
+                      </>
+                    ) : (
+                      'No inboxes'
+                    )}
+                  </span>
+                  <span className="hidden md:block" title={u.totpEnabled ? 'Two-factor on' : 'Two-factor off'}>
+                    {u.totpEnabled ? <ShieldCheck className="h-4 w-4 text-success" /> : <Minus className="h-4 w-4 text-faint" />}
+                  </span>
+                  <div className="hidden min-w-0 items-center justify-between gap-2 md:flex">
+                    <span className="truncate text-[12.5px] text-muted">{lastSignIn(u)}</span>
+                    {canInvite && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        icon={<Link2 className="h-3.5 w-3.5" />}
+                        title="Create OAuth invite link"
+                        aria-label={`Create OAuth invite link for ${u.name || u.email}`}
+                        loading={busy === `invite-${u.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          run(`invite-${u.id}`, async () => {
+                            const r = await post<{ email: string; name: string; inviteToken: string; inviteExpiresAt: number }>(`/admin/users/${u.id}/oauth-invite`);
+                            setSecret({ kind: 'invite', ...r });
+                          });
+                        }}
+                      />
+                    )}
+                  </div>
+                  <ChevronRight className="h-[15px] w-[15px] text-faint" />
                 </div>
-                <span className="hidden md:block">
-                  <RoleChip role={u.role} />
-                </span>
-                <span className={cn('hidden truncate text-[12.5px] md:block', u.mailboxes.length ? 'text-muted' : 'text-faint')}>
-                  {u.mailboxes.length ? (
-                    <>
-                      {u.mailboxes[0].address}
-                      {u.mailboxes.length > 1 && <span className="text-faint"> +{u.mailboxes.length - 1}</span>}
-                    </>
-                  ) : (
-                    'No inboxes'
-                  )}
-                </span>
-                <span className="hidden md:block" title={u.totpEnabled ? 'Two-factor on' : 'Two-factor off'}>
-                  {u.totpEnabled ? <ShieldCheck className="h-4 w-4 text-success" /> : <Minus className="h-4 w-4 text-faint" />}
-                </span>
-                <span className="hidden truncate text-[12.5px] text-muted md:block">{lastSignIn(u)}</span>
-                <ChevronRight className="h-[15px] w-[15px] text-faint" />
-              </button>
-            ))}
+              );
+            })}
             {!shown.length && <div className="px-5 py-8 text-center text-[13px] text-muted">No users match.</div>}
           </Card>
         </>
@@ -159,6 +204,8 @@ export function UsersPage() {
 
       {creating && (
         <CreateUserDialog
+          oauthOnly={oauthOnly}
+          hasOAuthProviders={hasOAuthProviders}
           onClose={() => setCreating(false)}
           onCreated={(r) => {
             setCreating(false);
@@ -191,15 +238,17 @@ function UserDetail({ user, users }: { user: UserSummary; users: UserSummary[] }
   const navigate = useNavigate();
   const refresh = useRefresh();
   const mailboxes = useQuery({ queryKey: ['admin', 'mailboxes'], queryFn: () => get<MailboxAdmin[]>('/admin/mailboxes') });
+  const oauth = useOAuthAdmin();
   const [name, setName] = useState(user.name);
   const [email, setEmail] = useState(user.email);
   const [role, setRole] = useState<'member' | 'admin'>(user.role === 'admin' ? 'admin' : 'member');
-  const [secret, setSecret] = useState<{ name: string; email: string; password: string } | null>(null);
+  const [secret, setSecret] = useState<OnboardingSecret | null>(null);
   const [deleting, setDeleting] = useState(false);
   const { run, busy } = useAction();
   const isOwner = user.role === 'owner';
   const isMe = user.id === me?.id;
   const label = user.name || user.email;
+  const hasOAuthProviders = (oauth.data?.providers ?? []).some((p) => p.enabled);
 
   // Access is stored per inbox, so changing it rewrites that inbox's member list.
   const setAccess = (m: MailboxAdmin, access: { canSend: boolean } | null) => {
@@ -340,7 +389,7 @@ function UserDetail({ user, users }: { user: UserSummary; users: UserSummary[] }
               onClick={() =>
                 run('reset', async () => {
                   const r = await post<{ password: string }>(`/admin/users/${user.id}/reset-password`);
-                  setSecret({ name: user.name, email: user.email, password: r.password });
+                  setSecret({ kind: 'password', name: user.name, email: user.email, password: r.password });
                   await refresh();
                 })
               }
@@ -348,6 +397,23 @@ function UserDetail({ user, users }: { user: UserSummary; users: UserSummary[] }
               Reset
             </Button>
           </SecurityRow>
+          {hasOAuthProviders && user.status === 'active' && (
+            <SecurityRow icon={<Link2 />} label="OAuth invite" value="Link external sign-in">
+              <Button
+                size="xs"
+                disabled={isOwner && !isMe}
+                loading={busy === 'oauth-invite'}
+                onClick={() =>
+                  run('oauth-invite', async () => {
+                    const r = await post<{ email: string; name: string; inviteToken: string; inviteExpiresAt: number }>(`/admin/users/${user.id}/oauth-invite`);
+                    setSecret({ kind: 'invite', ...r });
+                  })
+                }
+              >
+                Create invite link
+              </Button>
+            </SecurityRow>
+          )}
           <SecurityRow icon={<Clock />} label="Last sign-in" value={lastSignIn(user)} />
         </Card>
       </div>
@@ -381,8 +447,50 @@ function SecurityRow({ icon, label, value, tone, children }: { icon: ReactNode; 
   );
 }
 
-function SecretDialog({ secret, onClose }: { secret: { name: string; email: string; password: string }; onClose: () => void }) {
+function SecretDialog({ secret, onClose }: { secret: OnboardingSecret; onClose: () => void }) {
   const toast = useToast();
+  if (secret.kind === 'invite') {
+    const inviteUrl = `${window.location.origin}/login?oauth_invite=${encodeURIComponent(secret.inviteToken)}`;
+    const rows: [string, string, boolean][] = [
+      ['Account', secret.email, false],
+      ['Invite link', inviteUrl, true],
+      ['Expires', fullDate(secret.inviteExpiresAt), false],
+    ];
+    return (
+      <Dialog
+        open
+        onClose={onClose}
+        size="md"
+        icon={<Link2 />}
+        tone="success"
+        title="Share this OAuth invite link"
+        description={`Send this one-time link to ${secret.name?.split(' ')[0] || 'them'} privately. They'll link an OAuth account and sign right in.`}
+        footer={
+          <>
+            <Button
+              icon={<Copy className="h-3.5 w-3.5" />}
+              onClick={() => copyText(inviteUrl).then(() => toast.success('Invite link copied'))}
+            >
+              Copy link
+            </Button>
+            <Button variant="primary" onClick={onClose}>
+              Done
+            </Button>
+          </>
+        }
+      >
+        <div className="overflow-hidden rounded-[10px] border border-border text-[13px]">
+          {rows.map(([k, v, mono]) => (
+            <div key={k} className="flex min-h-11 items-center gap-2.5 border-b border-border py-1.5 pr-2 pl-3.5 last:border-b-0">
+              <span className="w-[84px] shrink-0 text-[12.5px] text-faint">{k}</span>
+              <span className={cn('min-w-0 flex-1 truncate', mono && 'font-mono text-xs')}>{v}</span>
+              {mono && <CopyButton text={v} />}
+            </div>
+          ))}
+        </div>
+      </Dialog>
+    );
+  }
   const rows: [string, string, boolean][] = [
     ['Sign in at', location.host, false],
     ['Email', secret.email, false],
@@ -424,18 +532,35 @@ function SecretDialog({ secret, onClose }: { secret: { name: string; email: stri
   );
 }
 
-function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (r: { name: string; email: string; password: string }) => void }) {
+function CreateUserDialog({
+  oauthOnly,
+  hasOAuthProviders,
+  onClose,
+  onCreated,
+}: {
+  oauthOnly: boolean;
+  hasOAuthProviders: boolean;
+  onClose: () => void;
+  onCreated: (r: OnboardingSecret) => void;
+}) {
   const domains = useQuery({ queryKey: ['admin', 'domains'], queryFn: () => get<DomainInfo[]>('/admin/domains') });
   const mailboxes = useQuery({ queryKey: ['admin', 'mailboxes'], queryFn: () => get<MailboxAdmin[]>('/admin/mailboxes') });
   const [name, setName] = useState('');
   const [role, setRole] = useState<'member' | 'admin'>('member');
   const [mode, setMode] = useState<'new' | 'existing'>('new');
+  const [authMode, setAuthMode] = useState<'password' | 'oauth_invite'>(oauthOnly ? 'oauth_invite' : 'password');
   const [localPart, setLocalPart] = useState('');
   const [domainId, setDomainId] = useState<number | ''>('');
   const [email, setEmail] = useState('');
   const [shared, setShared] = useState<number[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (oauthOnly) setAuthMode('oauth_invite');
+  }, [oauthOnly]);
+
+  const effectiveAuthMode: 'password' | 'oauth_invite' = oauthOnly ? 'oauth_invite' : hasOAuthProviders ? authMode : 'password';
   const domainList = domains.data ?? [];
   const domain = domainList.find((d) => d.id === domainId) ?? domainList[0];
   const suggested = name.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '');
@@ -445,14 +570,22 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
     setBusy(true);
     setError('');
     try {
-      const r = await post<{ email: string; password: string }>('/admin/users', {
+      const r = await post<
+        | { email: string; authMode: 'password'; password: string }
+        | { email: string; authMode: 'oauth_invite'; inviteToken: string; inviteExpiresAt: number }
+      >('/admin/users', {
         name,
         role,
         email: mode === 'existing' ? email : undefined,
         newMailbox: mode === 'new' ? { localPart: localPart || suggested, domainId: domain?.id } : null,
         mailboxIds: shared,
+        authMode: effectiveAuthMode,
       });
-      onCreated({ name, ...r });
+      if (r.authMode === 'oauth_invite') {
+        onCreated({ kind: 'invite', name, email: r.email, inviteToken: r.inviteToken, inviteExpiresAt: r.inviteExpiresAt });
+      } else {
+        onCreated({ kind: 'password', name, email: r.email, password: r.password });
+      }
     } catch (err) {
       setError(errorText(err));
       setBusy(false);
@@ -464,19 +597,32 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
       open
       onClose={onClose}
       title="Add a user"
-      description="They get a temporary password and choose their own on first sign-in."
+      description={
+        effectiveAuthMode === 'oauth_invite'
+          ? 'They get a one-time link to connect their OAuth account and sign right in.'
+          : 'They get a temporary password and choose their own on first sign-in.'
+      }
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
           {/* The domains load with the dialog; until then a new inbox has no domain to go on. */}
-          <Button variant="primary" type="submit" form="create-user" loading={busy} disabled={mode === 'new' && !domain}>
-            Add user
+          <Button
+            variant="primary"
+            type="submit"
+            form="create-user"
+            loading={busy}
+            disabled={(mode === 'new' && !domain) || (effectiveAuthMode === 'oauth_invite' && !hasOAuthProviders)}
+          >
+            {effectiveAuthMode === 'oauth_invite' ? 'Create invite link' : 'Add user'}
           </Button>
         </>
       }
     >
       <form id="create-user" onSubmit={submit} className="space-y-4">
         {error && <Alert tone="danger">{error}</Alert>}
+        {oauthOnly && !hasOAuthProviders && (
+          <Alert tone="warning">Enable at least one OAuth provider before inviting users while OAuth-only login is enforced.</Alert>
+        )}
         <div className="grid grid-cols-[1fr_150px] gap-2.5">
           <Field label="Name" id="name">
             <Input id="name" value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
@@ -489,6 +635,18 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
           </Field>
         </div>
         <p className="-mt-2 text-xs text-muted">{role === 'admin' ? 'Admins manage domains, providers, inboxes and users.' : 'Members use their inboxes and nothing else.'}</p>
+        {!oauthOnly && hasOAuthProviders && (
+          <Field label="Sign-in onboarding">
+            <ChoiceCards
+              value={authMode}
+              onChange={setAuthMode}
+              options={[
+                { value: 'password', label: 'One-time password', hint: 'They sign in once and choose a new password.' },
+                { value: 'oauth_invite', label: 'OAuth invite link', hint: 'One-time link to connect an OAuth provider.' },
+              ]}
+            />
+          </Field>
+        )}
         <ChoiceCards
           value={mode}
           onChange={setMode}
