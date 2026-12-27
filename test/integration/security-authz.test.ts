@@ -114,10 +114,12 @@ const USER_READS = [
   '/api/mailboxes/{bid}/export',
   '/api/account/sessions',
   '/api/account/trusted-senders',
+  '/api/account/oauth',
 ];
 const ADMIN_READS = [
   '/api/admin/overview',
   '/api/admin/usage',
+  '/api/admin/oauth',
   '/api/admin/updates',
   '/api/admin/users',
   '/api/admin/mailboxes',
@@ -153,6 +155,15 @@ const WRITES: [string, string, unknown][] = [
   ['POST', '/api/mailboxes/{bid}/filters', {}],
   ['PATCH', '/api/account', { name: 'x' }],
   ['POST', '/api/account/sessions/revoke-others', {}],
+  ['POST', '/api/admin/oauth/providers', { name: 'Google', clientId: 'cid', clientSecret: 'sec', issuerUrl: 'https://accounts.google.com' }],
+  ['PUT', '/api/admin/oauth/providers/1', { name: 'Google', clientId: 'cid', issuerUrl: 'https://accounts.google.com' }],
+  ['DELETE', '/api/admin/oauth/providers/1', undefined],
+  ['POST', '/api/admin/oauth/policy', { enabled: true }],
+  ['POST', '/api/admin/users/{uid}/oauth-invite', {}],
+  ['POST', '/api/account/oauth/1/link', {}],
+  ['POST', '/api/account/oauth/1/reauth', {}],
+  ['DELETE', '/api/account/oauth/1', undefined],
+  ['POST', '/api/account/oauth/oauth-only', { enabled: true }],
 ];
 
 // Path forms that routers and proxies treat differently: the point is that none of them lets a
