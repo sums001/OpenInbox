@@ -33,6 +33,7 @@ interface KeyRow {
   status: string;
   totp_enabled: number;
   oauth_only: number;
+  has_password: number;
   preferences: string;
 }
 
@@ -44,7 +45,7 @@ export const apiKeyAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
   const db = c.env.DB;
   const row = await first<KeyRow>(
     db,
-    `SELECT k.id, k.kind, k.name AS key_name, k.user_id, k.scopes, k.mailbox_ids, k.expires_at, k.last_used_at, u.email, u.name, u.role, u.status, u.totp_enabled, u.oauth_only, u.preferences
+    `SELECT k.id, k.kind, k.name AS key_name, k.user_id, k.scopes, k.mailbox_ids, k.expires_at, k.last_used_at, u.email, u.name, u.role, u.status, u.totp_enabled, u.oauth_only, u.has_password, u.preferences
        FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.key_hash = ?`,
     await sha256Hex(m[1]),
   );
@@ -70,6 +71,7 @@ export const apiKeyAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
     mustChangePassword: false,
     totpEnabled: !!row.totp_enabled,
     oauthOnly: !!row.oauth_only,
+    hasPassword: !!row.has_password,
     preferences: parseJson(row.preferences, {}),
   });
   c.set('apiKey', { id: row.id, kind: row.kind === 'device' ? 'device' : 'key', name: row.key_name, scopes: parseJson<ApiScope[]>(row.scopes, []), mailboxIds: parseJson<number[] | null>(row.mailbox_ids, null) });

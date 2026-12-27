@@ -1,5 +1,8 @@
 -- OAuth 2.0 / OIDC providers, short-lived PKCE states, linked user accounts, and per-user OAuth-only policy.
 ALTER TABLE users ADD COLUMN oauth_only INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE sessions ADD COLUMN oauth_reauth_at INTEGER;
+ALTER TABLE sessions ADD COLUMN oauth_reauth_provider TEXT;
 
 CREATE TABLE oauth_providers (
   id INTEGER PRIMARY KEY,
@@ -47,7 +50,7 @@ CREATE TABLE oauth_states (
   provider_id INTEGER NOT NULL REFERENCES oauth_providers (id) ON DELETE CASCADE,
   user_id INTEGER REFERENCES users (id) ON DELETE CASCADE, -- non-null when linking or accepting an invite
   invite_id INTEGER REFERENCES oauth_invites (id) ON DELETE CASCADE,
-  intent TEXT NOT NULL CHECK (intent IN ('login', 'link', 'invite')),
+  intent TEXT NOT NULL CHECK (intent IN ('login', 'link', 'invite', 'reauth')),
   code_verifier TEXT NOT NULL,
   redirect_uri TEXT NOT NULL,
   next_path TEXT,

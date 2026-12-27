@@ -282,14 +282,19 @@ export const devicePushSchema = z.object({
 export const pairDecisionSchema = z.object({ allow: z.boolean(), admin: z.boolean().default(false) });
 export const deviceUpdateSchema = z.object({ admin: z.boolean() });
 
-export const apiKeySchema = z.object({
-  // A key outlives sessions, so creating one asks for the password again.
-  password: z.string().min(1, 'Enter your password.').max(256),
-  name: z.string().trim().min(1, 'Name the key, e.g. the app that uses it.').max(60),
-  scopes: z.array(z.enum(API_SCOPES)).min(1, 'Choose at least one permission.').max(API_SCOPES.length),
-  mailboxIds: z.array(id).max(100).nullable().default(null),
-  expiresInDays: z.number().int().min(1).max(3650).nullable().default(null),
-});
+export const apiKeySchema = z
+  .object({
+    authMethod: z.enum(['password', 'oauth']).default('password'),
+    password: z.string().max(256).optional(),
+    name: z.string().trim().min(1, 'Name the key, e.g. the app that uses it.').max(60),
+    scopes: z.array(z.enum(API_SCOPES)).min(1, 'Choose at least one permission.').max(API_SCOPES.length),
+    mailboxIds: z.array(id).max(100).nullable().default(null),
+    expiresInDays: z.number().int().min(1).max(3650).nullable().default(null),
+  })
+  .refine((x) => x.authMethod === 'oauth' || !!x.password?.length, {
+    message: 'Enter your password.',
+    path: ['password'],
+  });
 
 // Recipients as "ann@example.com" or { name, address }.
 const recipient = z.union([z.string().trim().min(3).max(254).transform((a) => ({ name: '', address: a })), address]);
@@ -399,5 +404,9 @@ export const oauthStartSchema = z.object({
 
 export const oauthOnlySchema = z.object({
   enabled: z.boolean(),
+});
+
+export const oauthReauthSchema = z.object({
+  returnTo: z.string().max(500).optional(),
 });
 

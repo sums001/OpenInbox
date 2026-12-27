@@ -26,6 +26,7 @@ export interface UserRow {
   totp_enabled: number;
   totp_last_step: number;
   oauth_only: number;
+  has_password: number;
   recovery_codes: string | null;
   preferences: string;
   created_at: number;
@@ -182,12 +183,13 @@ export async function createUser(
 
   const invite = authMode === 'oauth_invite' ? await createOAuthInviteStatements(env.DB, userId, actor.id) : null;
   const mustChangePassword = authMode === 'oauth_invite' ? 0 : 1;
+  const hasPassword = authMode === 'oauth_invite' ? 0 : 1;
 
   try {
     await env.DB.batch([
       env.DB.prepare(
-        'INSERT INTO users (id, email, name, password_hash, role, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).bind(userId, email, input.name.trim(), await hashPassword(password), input.role, mustChangePassword, now),
+        'INSERT INTO users (id, email, name, password_hash, role, must_change_password, has_password, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ).bind(userId, email, input.name.trim(), await hashPassword(password), input.role, mustChangePassword, hasPassword, now),
       ...statements,
       ...(invite ? invite.statements : []),
       auditStmt(env.DB, { userId: actor.id, action: 'user.created', target: email, details: { role: input.role, authMode }, ip }),
@@ -238,7 +240,7 @@ export async function resetUserPassword(env: Env, actor: SessionUser, id: number
   if (u.role === 'owner' && actor.id !== u.id) throw forbidden('Only the owner can reset the owner password.');
   const password = generatePassword();
   await env.DB.batch([
-    env.DB.prepare('UPDATE users SET password_hash = ?, must_change_password = 1, oauth_only = 0 WHERE id = ?').bind(await hashPassword(password), id),
+    env.DB.prepare('UPDATE users SET password_hash = ?, must_change_password = 1, oauth_only = 0, has_password = 1 WHERE id = ?').bind(await hashPassword(password), id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
     // A reset is how a lost or taken-over account is recovered: keys made before it go too.
     env.DB.prepare('DELETE FROM api_keys WHERE user_id = ?').bind(id),
@@ -278,7 +280,7 @@ export async function deleteUser(env: Env, actor: SessionUser, id: number, reass
 export async function changePassword(db: D1Database, userId: number, password: string, keepSessionId?: string): Promise<void> {
   assertPassword(password);
   await db.batch([
-    db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').bind(await hashPassword(password), userId),
+    db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0, has_password = 1 WHERE id = ?').bind(await hashPassword(password), userId),
     keepSessionId
       ? db.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(userId, keepSessionId)
       : db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),

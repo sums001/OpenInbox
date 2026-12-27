@@ -22,6 +22,7 @@ import {
   findLinkedUserForLogin,
   linkOAuthAccount,
   listPublicOAuthConfig,
+  OAUTH_REAUTH_TTL_MS,
   validateOAuthInvite,
   validateOAuthInviteById,
 } from '../services/oauth';
@@ -31,6 +32,11 @@ export const auth = new Hono<AppBindings>();
 
 function safeNextPath(next?: string | null): string {
   return next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+}
+
+function appendQuery(path: string, key: string, value: string): string {
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
 
 async function completeLoginSession(c: Context<AppBindings>, user: UserRow, ip: string, details?: Record<string, unknown>) {
@@ -51,6 +57,7 @@ auth.get('/session', async (c) => {
   const settings = await loadSettings(c.env.DB);
   const user = c.get('user');
   const session = c.get('session');
+  const reauthValid = !!(session?.oauthReauthAt && Date.now() - session.oauthReauthAt < OAUTH_REAUTH_TTL_MS);
   return c.json({
     setupComplete,
     instanceName: settings.instanceName,
@@ -59,7 +66,8 @@ auth.get('/session', async (c) => {
     version: __APP_VERSION__,
     storageMode: settings.storageMode,
     remoteImages: settings.remoteImages,
-    user: user && session ? { ...user, mfaPending: session.mfaPending } : null,
+    oauthOnly: settings.oauthOnly === 'on',
+    user: user && session ? { ...user, mfaPending: session.mfaPending, oauthReauthProvider: reauthValid ? (session.oauthReauthProvider ?? 'OAuth') : null } : null,
   });
 });
 
@@ -85,7 +93,7 @@ auth.post('/login', async (c) => {
     throw new HttpError(403, 'oauth_only', 'Password sign-in is disabled for this account. Please sign in with your linked OAuth account.');
   }
   const ok = await verifyPassword(password, user?.password_hash ?? DUMMY_HASH);
-  if (!user || !ok || user.status !== 'active') {
+  if (!user || !user.has_password || !ok || user.status !== 'active') {
     await recordFailure(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
     await recordFailure(c.env.DB, accountKey('login', email), LOGIN_PER_ACCOUNT);
     if (user && ok && user.status !== 'active') throw new HttpError(403, 'disabled', 'This account is disabled. Ask an admin.');
@@ -147,11 +155,16 @@ auth.get('/oauth/callback', async (c) => {
   const oauthError = c.req.query('error');
   const oauthErrorDesc = c.req.query('error_description');
   const redirectError = (path: string, message: string) =>
-    c.redirect(`${path}?oauth_error=${encodeURIComponent(message)}`, 302);
+    c.redirect(appendQuery(path, 'oauth_error', message), 302);
 
   if (oauthError) {
     const stateRow = state ? await consumeOAuthState(c.env.DB, state) : null;
-    const target = stateRow?.intent === 'link' ? '/settings/security' : '/login';
+    const target =
+      stateRow?.intent === 'link'
+        ? '/settings/security'
+        : stateRow?.intent === 'reauth'
+          ? safeNextPath(stateRow.next_path || '/settings/api-keys')
+          : '/login';
     const message = oauthError === 'access_denied' ? 'Sign-in was cancelled.' : oauthErrorDesc || 'OAuth authorization failed.';
     return redirectError(target, message);
   }
@@ -189,6 +202,32 @@ auth.get('/oauth/callback', async (c) => {
     } catch (e) {
       return redirectError('/settings/security', errorMessage(e));
     }
+  }
+
+  if (stateRow.intent === 'reauth') {
+    const returnTo = safeNextPath(stateRow.next_path || '/settings/api-keys');
+    const user = c.get('user');
+    const session = c.get('session');
+    if (!user || !session || session.mfaPending || user.id !== stateRow.user_id) {
+      return redirectError('/login', 'Sign in first to verify your identity.');
+    }
+    const matched = await first<{ id: number }>(
+      c.env.DB,
+      'SELECT id FROM oauth_accounts WHERE user_id = ? AND provider_id = ? AND provider_user_id = ?',
+      user.id,
+      provider.id,
+      identity.providerUserId,
+    );
+    if (!matched) {
+      return redirectError(returnTo, `That ${provider.name} account does not match the one linked to your OpenInbox account.`);
+    }
+    const now = Date.now();
+    await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE sessions SET oauth_reauth_at = ?, oauth_reauth_provider = ? WHERE id = ?').bind(now, provider.name, session.id),
+      c.env.DB.prepare('UPDATE oauth_accounts SET last_used_at = ? WHERE id = ?').bind(now, matched.id),
+    ]);
+    await audit(c.env.DB, { userId: user.id, action: 'account.oauth_reauthenticated', target: provider.name, ip });
+    return c.redirect(appendQuery(returnTo, 'oauth_reauth', 'ok'), 302);
   }
 
   if (stateRow.intent === 'invite') {

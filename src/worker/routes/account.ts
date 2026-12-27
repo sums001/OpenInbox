@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { body } from '../lib/validate';
-import { apiKeySchema, deviceUpdateSchema, oauthOnlySchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
+import { apiKeySchema, deviceUpdateSchema, oauthOnlySchema, oauthReauthSchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
 import { createPairing, decidePairing, listDevices, pairingStatus, removeDeviceAdmin } from '../services/devices';
 import { intParam } from '../lib/validate';
 import { all, first, run } from '../db/db';
@@ -14,11 +14,11 @@ import { badRequest, forbidden, HttpError, notFound } from '../lib/errors';
 import { changePassword, type UserRow } from '../services/users';
 import { audit } from '../services/audit';
 import { accessibleMailboxes } from '../auth/access';
-import { newApiKey } from '../auth/api-key';
+import { newApiKey, webOnly } from '../auth/api-key';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { getOrGenerateVapidKeys, notifyUser } from '../services/webpush';
-import { beginOAuthFlow, listUserOAuthStatuses, setUserOAuthOnly, unlinkOAuthAccount } from '../services/oauth';
+import { assertProviderLinkedToUser, beginOAuthFlow, consumeSessionOAuthReauth, listUserOAuthStatuses, setUserOAuthOnly, unlinkOAuthAccount } from '../services/oauth';
 
 export const account = new Hono<AppBindings>();
 
@@ -32,6 +32,9 @@ account.patch('/', async (c) => {
 
 // Allowed while a password change is forced (see app.ts).
 account.post('/password', async (c) => {
+  if (c.get('settings').oauthOnly === 'on') {
+    throw new HttpError(403, 'oauth_only', 'Password changes are disabled while OAuth-only login is enforced.');
+  }
   const user = currentUser(c);
   const { current, next } = await body(c, passwordChangeSchema);
   const row = await first<UserRow>(c.env.DB, 'SELECT * FROM users WHERE id = ?', user.id);
@@ -94,6 +97,24 @@ account.post('/oauth/:providerId/link', async (c) => {
     userId: user.id,
     reqUrl: c.req.url,
     nextPath: '/settings/security',
+  });
+  return c.json(r);
+});
+
+account.post('/oauth/:providerId/reauth', webOnly, async (c) => {
+  const user = currentUser(c);
+  const providerId = intParam(c, 'providerId');
+  const input = await body(c, oauthReauthSchema).catch(() => ({ returnTo: undefined }));
+  const returnTo =
+    input.returnTo && input.returnTo.startsWith('/') && !input.returnTo.startsWith('//')
+      ? input.returnTo
+      : '/settings/api-keys';
+  await assertProviderLinkedToUser(c.env.DB, user.id, providerId);
+  const r = await beginOAuthFlow(c.env.DB, providerId, {
+    intent: 'reauth',
+    userId: user.id,
+    reqUrl: c.req.url,
+    nextPath: returnTo,
   });
   return c.json(r);
 });
@@ -192,7 +213,24 @@ account.post('/api-keys', async (c) => {
   const user = currentUser(c);
   const input = await body(c, apiKeySchema);
   const row = await first<UserRow>(c.env.DB, 'SELECT * FROM users WHERE id = ?', user.id);
-  if (!row || !(await verifyPassword(input.password, row.password_hash))) throw new HttpError(400, 'wrong_password', 'Your password is not correct.');
+  if (!row) throw notFound();
+  const instanceOAuthOnly = c.get('settings').oauthOnly === 'on';
+  if (input.authMethod === 'oauth') {
+    const sessionId = c.get('session')?.id;
+    if (!sessionId || !(await consumeSessionOAuthReauth(c.env.DB, sessionId))) {
+      throw new HttpError(401, 'reauth_required', 'Verify with your OAuth provider first (verification expires after 5 minutes).');
+    }
+  } else {
+    if (instanceOAuthOnly) {
+      throw new HttpError(403, 'oauth_only', 'Password verification is disabled while OAuth-only login is enforced. Verify with OAuth instead.');
+    }
+    if (!row.has_password) {
+      throw badRequest('Your account has no password set. Verify with your linked OAuth provider instead.', 'no_password');
+    }
+    if (!(await verifyPassword(input.password ?? '', row.password_hash))) {
+      throw new HttpError(400, 'wrong_password', 'Your password is not correct.');
+    }
+  }
   const count = await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) AS n FROM api_keys WHERE user_id = ? AND kind = 'key'", user.id);
   if ((count?.n ?? 0) >= MAX_API_KEYS) throw badRequest(`You can have at most ${MAX_API_KEYS} API keys. Delete one you no longer use.`);
   let mailboxIds: number[] | null = null;

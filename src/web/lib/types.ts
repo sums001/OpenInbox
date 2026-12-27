@@ -15,7 +15,8 @@ export interface Session {
   version: string;
   storageMode: 'text' | 'r2';
   remoteImages: 'block' | 'allow';
-  user: (SessionUser & { mfaPending: boolean }) | null;
+  oauthOnly: boolean;
+  user: (SessionUser & { mfaPending: boolean; oauthReauthProvider?: string | null }) | null;
 }
 
 export interface SessionUser {
@@ -26,6 +27,7 @@ export interface SessionUser {
   mustChangePassword: boolean;
   totpEnabled: boolean;
   oauthOnly: boolean;
+  hasPassword: boolean;
   preferences: Record<string, unknown>;
 }
 

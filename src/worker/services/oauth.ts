@@ -11,6 +11,7 @@ import type { UserRow } from './users';
 const STATE_TTL_MS = 10 * 60_000;
 const DISCOVERY_TTL_MS = 10 * 60_000;
 const INVITE_TTL_MS = 7 * 86_400_000;
+export const OAUTH_REAUTH_TTL_MS = 5 * 60_000;
 
 export interface OAuthProviderRow {
   id: number;
@@ -32,7 +33,7 @@ export interface OAuthStateRow {
   provider_id: number;
   user_id: number | null;
   invite_id: number | null;
-  intent: 'login' | 'link' | 'invite';
+  intent: 'login' | 'link' | 'invite' | 'reauth';
   code_verifier: string;
   redirect_uri: string;
   next_path: string | null;
@@ -153,7 +154,7 @@ export async function consumeOAuthState(db: D1Database, state: string): Promise<
 export async function beginOAuthFlow(
   db: D1Database,
   providerId: number,
-  opts: { intent: 'login' | 'link' | 'invite'; userId: number | null; inviteId?: number | null; reqUrl: string; nextPath?: string | null },
+  opts: { intent: 'login' | 'link' | 'invite' | 'reauth'; userId: number | null; inviteId?: number | null; reqUrl: string; nextPath?: string | null },
 ): Promise<{ url: string }> {
   const provider = await first<OAuthProviderRow>(
     db,
@@ -755,6 +756,32 @@ export async function consumeOAuthInvite(db: D1Database, inviteId: number): Prom
     throw new HttpError(403, 'disabled', 'This account is disabled. Ask an admin.');
   }
   return user;
+}
+
+export async function assertProviderLinkedToUser(db: D1Database, userId: number, providerId: number): Promise<void> {
+  const row = await first<{ id: number }>(
+    db,
+    `SELECT a.id
+       FROM oauth_accounts a
+       JOIN oauth_providers p ON p.id = a.provider_id
+      WHERE a.user_id = ? AND a.provider_id = ? AND p.enabled = 1`,
+    userId,
+    providerId,
+  );
+  if (!row) {
+    throw badRequest('This OAuth provider is not linked to your account.', 'oauth_not_linked');
+  }
+}
+
+export async function consumeSessionOAuthReauth(db: D1Database, sessionId: string): Promise<boolean> {
+  const cutoff = Date.now() - OAUTH_REAUTH_TTL_MS;
+  const res = await run(
+    db,
+    'UPDATE sessions SET oauth_reauth_at = NULL, oauth_reauth_provider = NULL WHERE id = ? AND oauth_reauth_at IS NOT NULL AND oauth_reauth_at >= ?',
+    sessionId,
+    cutoff,
+  );
+  return res.meta.changes > 0;
 }
 
 export async function findLinkedUserForLogin(
