@@ -27,6 +27,7 @@ import {
   updateMailboxSchema,
   updateUserSchema,
   notifyWebhookSchema,
+  oauthProviderSchema,
   type NotifyWebhookInput,
 } from '../../shared/schemas';
 import { all, first, run } from '../db/db';
@@ -84,6 +85,13 @@ import { retryMessage } from '../services/send';
 import { enforceDmarc, fetchLogo, getSenderLogo, removeSenderLogo, setSenderLogo } from '../services/bimi';
 import { noteRecentSenders } from '../services/sender-logos';
 import { avatarFor, HOOK_COLUMNS, imageHash, recordResult, rowToHook, sendHook, type HookRow } from '../services/notify-webhooks';
+import {
+  createOAuthProvider,
+  deleteOAuthProvider,
+  listAdminOAuthProviders,
+  oauthCallbackUrl,
+  updateOAuthProvider,
+} from '../services/oauth';
 import { deleteBlobs } from '../services/threads';
 import { forwardDestinations, forwardRules, moveForwardRule, setForwardRuleEnabled } from '../services/forwarding';
 import { Cloudflare, cfFromEnv, cfToken, DEFAULT_CF_API } from '../cloudflare/client';
@@ -665,6 +673,11 @@ admin.post('/reencrypt', webOnly, async (c) => {
     await run(db, 'UPDATE providers SET config = ?, webhook_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, p.config)), p.webhook_secret ? await encrypt(env, await decrypt(env, p.webhook_secret)) : null, p.id);
     count++;
   }
+  const oauthProviders = await all<{ id: number; client_secret: string }>(db, 'SELECT id, client_secret FROM oauth_providers');
+  for (const p of oauthProviders) {
+    await run(db, 'UPDATE oauth_providers SET client_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, p.client_secret)), p.id);
+    count++;
+  }
   const users = await all<{ id: number; totp_secret: string }>(db, 'SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL');
   for (const u of users) {
     await run(db, 'UPDATE users SET totp_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, u.totp_secret)), u.id);
@@ -928,5 +941,50 @@ admin.delete('/forwarding/:address', async (c) => {
   const cf = await cfFromEnv(c.env, settings).catch(() => null);
   if (cf && row?.cf_id && settings.cfAccountId) await deleteDestination(cf, settings.cfAccountId, row.cf_id).catch(() => undefined);
   await run(c.env.DB, 'DELETE FROM forward_destinations WHERE address = ?', address);
+  return c.json({ ok: true });
+});
+
+// OAuth 2.0 / OIDC providers -----------------------------------------------------------------------
+
+admin.get('/oauth', async (c) => {
+  const settings = await settingsOf(c);
+  const user = currentUser(c);
+  const [providers, linkedRow] = await Promise.all([
+    listAdminOAuthProviders(c.env.DB),
+    first<{ n: number }>(
+      c.env.DB,
+      'SELECT COUNT(*) AS n FROM oauth_accounts a JOIN oauth_providers p ON p.id = a.provider_id WHERE a.user_id = ? AND p.enabled = 1',
+      user.id,
+    ),
+  ]);
+  return c.json({
+    oauthOnly: settings.oauthOnly === 'on',
+    adminLinked: (linkedRow?.n ?? 0) > 0,
+    callbackUrl: oauthCallbackUrl(c.req.url, settings.appUrl),
+    providers,
+  });
+});
+
+admin.post('/oauth/providers', webOnly, async (c) => {
+  const input = await body(c, oauthProviderSchema);
+  const created = await createOAuthProvider(c.env, input);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_created', target: input.name, ip: clientIp(c) });
+  return c.json(created);
+});
+
+admin.put('/oauth/providers/:id', webOnly, async (c) => {
+  const id = intParam(c, 'id');
+  const input = await body(c, oauthProviderSchema);
+  const settings = await settingsOf(c);
+  await updateOAuthProvider(c.env, settings, id, input);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_updated', target: input.name, ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
+admin.delete('/oauth/providers/:id', webOnly, async (c) => {
+  const id = intParam(c, 'id');
+  const settings = await settingsOf(c);
+  const name = await deleteOAuthProvider(c.env.DB, settings, id);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_deleted', target: name, ip: clientIp(c) });
   return c.json({ ok: true });
 });

@@ -1,0 +1,470 @@
+// OAuth 2.0 / OIDC service: provider configuration, PKCE (S256) + state, discovery, and token exchange.
+import type { Env } from '../env';
+import type { AppSettings } from '../db/settings';
+import { all, first, run } from '../db/db';
+import { decrypt, encrypt, fromBase64Url, randomToken, toBase64Url } from '../lib/crypto';
+import { badRequest, HttpError, notFound } from '../lib/errors';
+import { newId } from '../lib/ids';
+import { detectOAuthBrand, type OAuthBrand } from '../../shared/oauth';
+
+const STATE_TTL_MS = 10 * 60_000;
+const DISCOVERY_TTL_MS = 10 * 60_000;
+
+export interface OAuthProviderRow {
+  id: number;
+  name: string;
+  enabled: number;
+  client_id: string;
+  client_secret: string;
+  issuer_url: string | null;
+  authorization_url: string | null;
+  token_url: string | null;
+  userinfo_url: string | null;
+  scopes: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface OAuthStateRow {
+  state: string;
+  provider_id: number;
+  user_id: number | null;
+  intent: 'login' | 'link';
+  code_verifier: string;
+  redirect_uri: string;
+  next_path: string | null;
+  created_at: number;
+  expires_at: number;
+}
+
+export interface OAuthIdentity {
+  providerUserId: string;
+  email: string | null;
+  displayName: string | null;
+}
+
+export interface OAuthProviderInput {
+  name: string;
+  enabled: boolean;
+  clientId: string;
+  clientSecret?: string;
+  issuerUrl?: string | null;
+  authorizationUrl?: string | null;
+  tokenUrl?: string | null;
+  userinfoUrl?: string | null;
+  scopes: string;
+}
+
+interface DiscoveryDoc {
+  authorization_endpoint?: string;
+  token_endpoint?: string;
+  userinfo_endpoint?: string;
+}
+
+interface ResolvedEndpoints {
+  authorizationUrl: string;
+  tokenUrl: string;
+  userinfoUrl: string | null;
+}
+
+const discoveryCache = new Map<string, { at: number; doc: DiscoveryDoc }>();
+
+export function oauthCallbackUrl(reqUrl: string, appUrl?: string | null): string {
+  const base = (appUrl?.replace(/\/+$/, '') || new URL(reqUrl).origin);
+  return `${base}/api/auth/oauth/callback`;
+}
+
+function assertSafeEndpoint(url: string, label: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new HttpError(502, 'oauth_invalid_endpoint', `OAuth provider returned an invalid ${label}.`);
+  }
+  const ok =
+    parsed.protocol === 'https:' ||
+    (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'));
+  if (!ok) {
+    throw new HttpError(502, 'oauth_invalid_endpoint', `OAuth provider ${label} must use HTTPS.`);
+  }
+  return parsed.toString();
+}
+
+async function fetchDiscovery(issuerUrl: string): Promise<DiscoveryDoc> {
+  const normalized = issuerUrl.replace(/\/+$/, '');
+  const cached = discoveryCache.get(normalized);
+  if (cached && Date.now() - cached.at < DISCOVERY_TTL_MS) return cached.doc;
+
+  const url = assertSafeEndpoint(`${normalized}/.well-known/openid-configuration`, 'discovery URL');
+  const res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'OpenInbox' } });
+  if (!res.ok) {
+    throw new HttpError(502, 'oauth_discovery_failed', `Failed to load OIDC discovery document (${res.status}) from ${normalized}.`);
+  }
+  const doc = (await res.json()) as DiscoveryDoc;
+  discoveryCache.set(normalized, { at: Date.now(), doc });
+  return doc;
+}
+
+async function resolveEndpoints(provider: OAuthProviderRow): Promise<ResolvedEndpoints> {
+  let authorizationUrl = provider.authorization_url?.trim() || '';
+  let tokenUrl = provider.token_url?.trim() || '';
+  let userinfoUrl = provider.userinfo_url?.trim() || '';
+
+  if (provider.issuer_url && (!authorizationUrl || !tokenUrl || !userinfoUrl)) {
+    const doc = await fetchDiscovery(provider.issuer_url);
+    authorizationUrl ||= doc.authorization_endpoint ?? '';
+    tokenUrl ||= doc.token_endpoint ?? '';
+    userinfoUrl ||= doc.userinfo_endpoint ?? '';
+  }
+
+  if (!authorizationUrl || !tokenUrl) {
+    throw new HttpError(502, 'oauth_missing_endpoints', 'OAuth provider is missing authorization or token endpoint.');
+  }
+
+  return {
+    authorizationUrl: assertSafeEndpoint(authorizationUrl, 'authorization URL'),
+    tokenUrl: assertSafeEndpoint(tokenUrl, 'token URL'),
+    userinfoUrl: userinfoUrl ? assertSafeEndpoint(userinfoUrl, 'userinfo URL') : null,
+  };
+}
+
+async function pkceChallenge(verifier: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return toBase64Url(new Uint8Array(digest));
+}
+
+export async function consumeOAuthState(db: D1Database, state: string): Promise<OAuthStateRow | null> {
+  if (!state) return null;
+  const now = Date.now();
+  const row = await first<OAuthStateRow>(
+    db,
+    'SELECT * FROM oauth_states WHERE state = ? AND expires_at >= ?',
+    state,
+    now,
+  );
+  if (!row) return null;
+  const res = await run(db, 'DELETE FROM oauth_states WHERE state = ?', state);
+  return res.meta.changes > 0 ? row : null;
+}
+
+export async function beginOAuthFlow(
+  db: D1Database,
+  providerId: number,
+  opts: { intent: 'login' | 'link'; userId: number | null; reqUrl: string; nextPath?: string | null },
+): Promise<{ url: string }> {
+  const provider = await first<OAuthProviderRow>(
+    db,
+    'SELECT * FROM oauth_providers WHERE id = ? AND enabled = 1',
+    providerId,
+  );
+  if (!provider) throw notFound('OAuth provider not found or disabled.');
+
+  const endpoints = await resolveEndpoints(provider);
+  const state = randomToken(24);
+  const codeVerifier = randomToken(32);
+  const codeChallenge = await pkceChallenge(codeVerifier);
+  // Always use the request origin so the callback returns to the host holding the session cookie.
+  const redirectUri = `${new URL(opts.reqUrl).origin}/api/auth/oauth/callback`;
+  const now = Date.now();
+
+  await db.batch([
+    db.prepare('DELETE FROM oauth_states WHERE expires_at < ?').bind(now),
+    db
+      .prepare(
+        'INSERT INTO oauth_states (state, provider_id, user_id, intent, code_verifier, redirect_uri, next_path, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(state, provider.id, opts.userId, opts.intent, codeVerifier, redirectUri, opts.nextPath ?? null, now, now + STATE_TTL_MS),
+  ]);
+
+  const authUrl = new URL(endpoints.authorizationUrl);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', provider.client_id);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('scope', provider.scopes.trim().replace(/\s+/g, ' ') || 'openid profile email');
+  authUrl.searchParams.set('state', state);
+  authUrl.searchParams.set('code_challenge', codeChallenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+
+  return { url: authUrl.toString() };
+}
+
+function decodeJwtPayload(jwt: string): Record<string, unknown> {
+  const parts = jwt.split('.');
+  if (parts.length !== 3 || !parts[1]) return {};
+  try {
+    const json = new TextDecoder().decode(fromBase64Url(parts[1]));
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const t = value.trim();
+    return t ? t : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+async function fetchGitHubPrimaryEmail(accessToken: string): Promise<string | null> {
+  try {
+    const res = await fetch('https://api.github.com/user/emails', {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'OpenInbox',
+      },
+    });
+    if (!res.ok) return null;
+    const emails = (await res.json()) as { email?: string; primary?: boolean; verified?: boolean }[];
+    if (!Array.isArray(emails)) return null;
+    const pick =
+      emails.find((e) => e.primary && e.verified) ??
+      emails.find((e) => e.primary) ??
+      emails.find((e) => e.verified) ??
+      emails[0];
+    return asNonEmptyString(pick?.email);
+  } catch {
+    return null;
+  }
+}
+
+export async function completeOAuthCallback(
+  env: Env,
+  code: string,
+  state: string,
+): Promise<{ stateRow: OAuthStateRow; provider: OAuthProviderRow; identity: OAuthIdentity }> {
+  const stateRow = await consumeOAuthState(env.DB, state);
+  if (!stateRow) {
+    throw badRequest('Your sign-in session expired or was invalid. Please try again.', 'invalid_state');
+  }
+
+  const provider = await first<OAuthProviderRow>(
+    env.DB,
+    'SELECT * FROM oauth_providers WHERE id = ? AND enabled = 1',
+    stateRow.provider_id,
+  );
+  if (!provider) {
+    throw badRequest('This OAuth provider is no longer enabled.', 'provider_disabled');
+  }
+
+  const endpoints = await resolveEndpoints(provider);
+  const clientSecret = await decrypt(env, provider.client_secret);
+
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: stateRow.redirect_uri,
+    client_id: provider.client_id,
+    client_secret: clientSecret,
+    code_verifier: stateRow.code_verifier,
+  });
+
+  const tokenRes = await fetch(endpoints.tokenUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json',
+      'User-Agent': 'OpenInbox',
+    },
+    body: form.toString(),
+  });
+
+  if (!tokenRes.ok) {
+    throw new HttpError(502, 'oauth_token_failed', `Could not exchange authorization code (${tokenRes.status}).`);
+  }
+
+  const tokenBody = (await tokenRes.json()) as {
+    access_token?: string;
+    id_token?: string;
+    error?: string;
+    error_description?: string;
+  };
+  if (tokenBody.error) {
+    throw badRequest(tokenBody.error_description || `OAuth error: ${tokenBody.error}`, 'oauth_error');
+  }
+
+  const idClaims = tokenBody.id_token ? decodeJwtPayload(tokenBody.id_token) : {};
+  let userinfo: Record<string, unknown> = {};
+  const brand = detectOAuthBrand({
+    name: provider.name,
+    issuerUrl: provider.issuer_url,
+    authorizationUrl: provider.authorization_url,
+  });
+
+  const userinfoUrl = endpoints.userinfoUrl ?? (brand === 'github' ? 'https://api.github.com/user' : null);
+  if (userinfoUrl && tokenBody.access_token) {
+    const uRes = await fetch(userinfoUrl, {
+      headers: {
+        Authorization: `Bearer ${tokenBody.access_token}`,
+        Accept: 'application/json',
+        'User-Agent': 'OpenInbox',
+      },
+    });
+    if (uRes.ok) {
+      const parsed = await uRes.json();
+      if (parsed && typeof parsed === 'object') userinfo = parsed as Record<string, unknown>;
+    } else if (!idClaims.sub) {
+      throw new HttpError(502, 'oauth_userinfo_failed', `Could not fetch profile from OAuth provider (${uRes.status}).`);
+    }
+  }
+
+  const providerUserId =
+    asNonEmptyString(userinfo.sub) ??
+    asNonEmptyString(userinfo.id) ??
+    asNonEmptyString(idClaims.sub);
+
+  if (!providerUserId) {
+    throw new HttpError(502, 'oauth_missing_subject', 'OAuth provider did not return a user identifier.');
+  }
+
+  let email = asNonEmptyString(userinfo.email) ?? asNonEmptyString(idClaims.email);
+  if (!email && brand === 'github' && tokenBody.access_token) {
+    email = await fetchGitHubPrimaryEmail(tokenBody.access_token);
+  }
+
+  const displayName =
+    asNonEmptyString(userinfo.name) ??
+    asNonEmptyString(userinfo.preferred_username) ??
+    asNonEmptyString(userinfo.global_name) ??
+    asNonEmptyString(userinfo.username) ??
+    asNonEmptyString(userinfo.login) ??
+    asNonEmptyString(idClaims.name) ??
+    asNonEmptyString(idClaims.preferred_username);
+
+  return {
+    stateRow,
+    provider,
+    identity: { providerUserId, email, displayName },
+  };
+}
+
+// Admin CRUD ---------------------------------------------------------------------------------------
+
+export interface AdminOAuthProviderSummary {
+  id: number;
+  name: string;
+  brand: OAuthBrand;
+  enabled: boolean;
+  clientId: string;
+  hasClientSecret: boolean;
+  issuerUrl: string | null;
+  authorizationUrl: string | null;
+  tokenUrl: string | null;
+  userinfoUrl: string | null;
+  scopes: string;
+  linkedAccounts: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export async function listAdminOAuthProviders(db: D1Database): Promise<AdminOAuthProviderSummary[]> {
+  const rows = await all<OAuthProviderRow & { linked_accounts: number }>(
+    db,
+    `SELECT p.*, (SELECT COUNT(*) FROM oauth_accounts a WHERE a.provider_id = p.id) AS linked_accounts
+       FROM oauth_providers p
+      ORDER BY p.created_at ASC`,
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    brand: detectOAuthBrand({ name: r.name, issuerUrl: r.issuer_url, authorizationUrl: r.authorization_url }),
+    enabled: !!r.enabled,
+    clientId: r.client_id,
+    hasClientSecret: !!r.client_secret,
+    issuerUrl: r.issuer_url,
+    authorizationUrl: r.authorization_url,
+    tokenUrl: r.token_url,
+    userinfoUrl: r.userinfo_url,
+    scopes: r.scopes,
+    linkedAccounts: r.linked_accounts ?? 0,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+}
+
+export async function createOAuthProvider(env: Env, input: OAuthProviderInput): Promise<{ id: number }> {
+  const secret = input.clientSecret?.trim();
+  if (!secret) throw badRequest('Enter the Client Secret.', 'missing_secret');
+  const id = newId();
+  const now = Date.now();
+  await run(
+    env.DB,
+    `INSERT INTO oauth_providers (id, name, enabled, client_id, client_secret, issuer_url, authorization_url, token_url, userinfo_url, scopes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id,
+    input.name.trim(),
+    input.enabled ? 1 : 0,
+    input.clientId.trim(),
+    await encrypt(env, secret),
+    input.issuerUrl ?? null,
+    input.authorizationUrl ?? null,
+    input.tokenUrl ?? null,
+    input.userinfoUrl ?? null,
+    input.scopes.trim() || 'openid profile email',
+    now,
+    now,
+  );
+  return { id };
+}
+
+export async function updateOAuthProvider(
+  env: Env,
+  settings: AppSettings,
+  id: number,
+  input: OAuthProviderInput,
+): Promise<void> {
+  const existing = await first<OAuthProviderRow>(env.DB, 'SELECT * FROM oauth_providers WHERE id = ?', id);
+  if (!existing) throw notFound('OAuth provider not found.');
+
+  if (existing.enabled && !input.enabled && settings.oauthOnly === 'on') {
+    const enabledCount = await first<{ n: number }>(env.DB, 'SELECT COUNT(*) AS n FROM oauth_providers WHERE enabled = 1');
+    if ((enabledCount?.n ?? 0) <= 1) {
+      throw badRequest('Turn off "Enforce OAuth-only login" before disabling the last enabled OAuth provider.', 'last_provider');
+    }
+  }
+
+  const secretEnc = input.clientSecret?.trim()
+    ? await encrypt(env, input.clientSecret.trim())
+    : existing.client_secret;
+
+  await run(
+    env.DB,
+    `UPDATE oauth_providers
+        SET name = ?, enabled = ?, client_id = ?, client_secret = ?, issuer_url = ?, authorization_url = ?, token_url = ?, userinfo_url = ?, scopes = ?, updated_at = ?
+      WHERE id = ?`,
+    input.name.trim(),
+    input.enabled ? 1 : 0,
+    input.clientId.trim(),
+    secretEnc,
+    input.issuerUrl ?? null,
+    input.authorizationUrl ?? null,
+    input.tokenUrl ?? null,
+    input.userinfoUrl ?? null,
+    input.scopes.trim() || 'openid profile email',
+    Date.now(),
+    id,
+  );
+}
+
+export async function deleteOAuthProvider(db: D1Database, settings: AppSettings, id: number): Promise<string> {
+  const existing = await first<Pick<OAuthProviderRow, 'id' | 'name' | 'enabled'>>(
+    db,
+    'SELECT id, name, enabled FROM oauth_providers WHERE id = ?',
+    id,
+  );
+  if (!existing) throw notFound('OAuth provider not found.');
+
+  if (existing.enabled && settings.oauthOnly === 'on') {
+    const enabledCount = await first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM oauth_providers WHERE enabled = 1');
+    if ((enabledCount?.n ?? 0) <= 1) {
+      throw badRequest('Turn off "Enforce OAuth-only login" before deleting the last enabled OAuth provider.', 'last_provider');
+    }
+  }
+
+  await run(db, 'DELETE FROM oauth_providers WHERE id = ?', id);
+  return existing.name;
+}

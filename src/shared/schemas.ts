@@ -355,3 +355,47 @@ export const pushUnsubscribeSchema = z.object({
   endpoint: z.string().trim().max(1000),
 });
 
+function isOAuthUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    if (u.protocol === 'https:') return true;
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
+const optionalOAuthUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => v === '' || isOAuthUrl(v), 'Use an https:// URL (or http://localhost for local testing).')
+  .transform((v) => (v === '' ? null : v))
+  .nullable()
+  .optional();
+
+export const oauthProviderSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Enter a provider name.').max(60),
+    enabled: z.boolean().default(true),
+    clientId: z.string().trim().min(1, 'Enter the Client ID.').max(500),
+    clientSecret: z.string().trim().max(2000).optional(),
+    issuerUrl: optionalOAuthUrl,
+    authorizationUrl: optionalOAuthUrl,
+    tokenUrl: optionalOAuthUrl,
+    userinfoUrl: optionalOAuthUrl,
+    scopes: z.string().trim().max(500).default('openid profile email'),
+  })
+  .refine((p) => !!(p.issuerUrl || (p.authorizationUrl && p.tokenUrl)), {
+    message: 'Provide an OIDC Issuer URL, or both Authorization URL and Token URL.',
+    path: ['issuerUrl'],
+  });
+
+export const oauthStartSchema = z.object({
+  next: z.string().max(500).optional(),
+});
+
+export const oauthOnlySchema = z.object({
+  enabled: z.boolean(),
+});
+
