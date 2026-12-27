@@ -599,7 +599,7 @@ function CreateUserDialog({
       title="Add a user"
       description={
         effectiveAuthMode === 'oauth_invite'
-          ? 'They get a one-time link to connect their OAuth account and sign right in.'
+          ? 'They receive a one-time link to connect an OAuth provider on first sign-in.'
           : 'They get a temporary password and choose their own on first sign-in.'
       }
       footer={
@@ -647,14 +647,16 @@ function CreateUserDialog({
             />
           </Field>
         )}
-        <ChoiceCards
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: 'new', label: 'Create a new inbox', hint: 'This becomes their inbox and their sign-in.' },
-            { value: 'existing', label: 'Sign-in email only', hint: 'Any address; give them access to shared inboxes below.' },
-          ]}
-        />
+        <Field label="Inbox setup" className={!oauthOnly && hasOAuthProviders ? 'border-t border-border pt-4' : undefined}>
+          <ChoiceCards
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: 'new', label: 'Create a new inbox', hint: 'This becomes their inbox and their sign-in.' },
+              { value: 'existing', label: 'Sign-in email only', hint: 'Any address; give them access to shared inboxes below.' },
+            ]}
+          />
+        </Field>
         {mode === 'new' ? (
           <Field label="Their address" id="local">
             <AddressInput id="local" local={localPart} onLocal={setLocalPart} domainId={domain?.id} onDomain={setDomainId} domains={domainList} placeholder={suggested || 'jane'} />
