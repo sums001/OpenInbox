@@ -6,7 +6,7 @@ import { Bell, Inbox, KeyRound, Laptop, LayoutGrid, Link2, Monitor, Moon, Shield
 import { del, get, patch, post, errorText } from '../../lib/api';
 import { listDate, timeAgo } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
-import { useRefreshSession, useUser } from '../../lib/session';
+import { useRefreshSession, useSession, useUser } from '../../lib/session';
 import { useTheme } from '../../lib/theme';
 import type { UserOAuthProviderStatus } from '../../lib/types';
 import { storageGet, storageSet } from '../../lib/utils';
@@ -48,10 +48,20 @@ export function AppearanceSettings() {
 }
 
 export function SecuritySettings() {
+  const { data: session } = useSession();
+  const user = session?.user;
+  const hidePassword = !!session?.oauthOnly || !user?.hasPassword;
   return (
     <div className="space-y-6">
-      <PageHeader title="Security" description="Your password, two-factor authentication, and linked OAuth accounts." />
-      <Password />
+      <PageHeader
+        title="Security"
+        description={
+          hidePassword
+            ? 'Two-factor authentication and linked OAuth accounts.'
+            : 'Your password, two-factor authentication, and linked OAuth accounts.'
+        }
+      />
+      {!hidePassword && <Password />}
       <TwoFactor />
       <OAuthAccounts />
     </div>
