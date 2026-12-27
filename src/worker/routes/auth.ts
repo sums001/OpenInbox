@@ -3,7 +3,7 @@ import { Hono, type Context } from 'hono';
 import type { AppBindings } from '../types';
 import { body, intParam } from '../lib/validate';
 import { loginSchema, oauthStartSchema, recoverSchema, totpSchema } from '../../shared/schemas';
-import { isSetupComplete, loadSettings } from '../db/settings';
+import { isSetupComplete, loadSettings, saveSettings } from '../db/settings';
 import { first } from '../db/db';
 import { createSession, destroySession, ensureCsrfCookie } from '../auth/session';
 import { accountKey, assertNotLimited, clearFailures, clientIpKey, KEY_CHECK_PER_IP, knownLogin, limitedError, limitedFor, LOGIN_PER_ACCOUNT, LOGIN_PER_IP, recordFailure, rememberLogin } from '../auth/rate-limit';
@@ -61,6 +61,9 @@ auth.get('/session', async (c) => {
 });
 
 auth.post('/login', async (c) => {
+  if (c.get('settings').oauthOnly === 'on') {
+    throw new HttpError(403, 'oauth_only', 'Password sign-in is disabled on this instance. Please sign in with OAuth.');
+  }
   const { email, password } = await body(c, loginSchema);
   const ip = clientIp(c);
   await assertNotLimited(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
@@ -74,6 +77,9 @@ auth.post('/login', async (c) => {
   if (accountWait !== null && !(await knownLogin(c.env.DB, user?.id ?? 0, ip))) {
     await recordFailure(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
     throw limitedError(accountWait);
+  }
+  if (user && user.status === 'active' && user.oauth_only) {
+    throw new HttpError(403, 'oauth_only', 'Password sign-in is disabled for this account. Please sign in with your linked OAuth account.');
   }
   const ok = await verifyPassword(password, user?.password_hash ?? DUMMY_HASH);
   if (!user || !ok || user.status !== 'active') {
@@ -232,7 +238,8 @@ auth.post('/recover', async (c) => {
   await changePassword(c.env.DB, owner.id, newPassword);
   // So the owner can sign in at once, from wherever they are.
   await clearFailures(c.env.DB, accountKey('login', owner.email));
-  await c.env.DB.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL, status = ? WHERE id = ?').bind('active', owner.id).run();
+  await c.env.DB.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL, oauth_only = 0, status = ? WHERE id = ?').bind('active', owner.id).run();
+  await saveSettings(c.env.DB, { oauthOnly: 'off' });
   // Recovery assumes the account may have been taken over: API keys made before it stop working.
   await c.env.DB.prepare('DELETE FROM api_keys WHERE user_id = ?').bind(owner.id).run();
   await audit(c.env.DB, { userId: owner.id, action: 'auth.owner_recovered', ip });

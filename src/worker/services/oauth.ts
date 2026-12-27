@@ -580,7 +580,60 @@ export async function unlinkOAuthAccount(db: D1Database, userId: number, provide
     providerId,
   );
   if (!target) throw notFound('Linked OAuth account not found.');
+
+  const policy = await first<{ oauth_only: number; n: number; active_n: number }>(
+    db,
+    `SELECT u.oauth_only,
+            (SELECT COUNT(*) FROM oauth_accounts a WHERE a.user_id = u.id) AS n,
+            (SELECT COUNT(*) FROM oauth_accounts a JOIN oauth_providers p ON p.id = a.provider_id WHERE a.user_id = u.id AND p.enabled = 1 AND a.provider_id != ?) AS active_n
+       FROM users u
+      WHERE u.id = ?`,
+    providerId,
+    userId,
+  );
+  if (policy?.oauth_only && (policy.n <= 1 || policy.active_n === 0)) {
+    throw badRequest('Turn off OAuth-only login before unlinking your last active OAuth account.', 'last_oauth_account');
+  }
+
   await run(db, 'DELETE FROM oauth_accounts WHERE id = ? AND user_id = ?', target.id, userId);
+}
+
+export async function setUserOAuthOnly(db: D1Database, userId: number, enabled: boolean): Promise<void> {
+  if (enabled) {
+    const linked = await first<{ n: number }>(
+      db,
+      `SELECT COUNT(*) AS n
+         FROM oauth_accounts a
+         JOIN oauth_providers p ON p.id = a.provider_id
+        WHERE a.user_id = ? AND p.enabled = 1`,
+      userId,
+    );
+    if ((linked?.n ?? 0) === 0) {
+      throw badRequest('Link at least one enabled OAuth account before enabling OAuth-only login.', 'no_linked_oauth');
+    }
+  }
+  await run(db, 'UPDATE users SET oauth_only = ? WHERE id = ?', enabled ? 1 : 0, userId);
+}
+
+export async function assertAdminCanEnforceOAuthOnly(db: D1Database, adminUserId: number): Promise<void> {
+  const enabledProviders = await first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM oauth_providers WHERE enabled = 1');
+  if ((enabledProviders?.n ?? 0) === 0) {
+    throw badRequest('Enable at least one OAuth provider before enforcing OAuth-only login.', 'no_oauth_providers');
+  }
+  const adminLinked = await first<{ n: number }>(
+    db,
+    `SELECT COUNT(*) AS n
+       FROM oauth_accounts a
+       JOIN oauth_providers p ON p.id = a.provider_id
+      WHERE a.user_id = ? AND p.enabled = 1`,
+    adminUserId,
+  );
+  if ((adminLinked?.n ?? 0) === 0) {
+    throw badRequest(
+      'Link your own account to an enabled OAuth provider in Settings → Security before enforcing OAuth-only login, so you do not lock yourself out.',
+      'admin_not_linked',
+    );
+  }
 }
 
 export async function findLinkedUserForLogin(

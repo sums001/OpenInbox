@@ -27,6 +27,7 @@ import {
   updateMailboxSchema,
   updateUserSchema,
   notifyWebhookSchema,
+  oauthOnlySchema,
   oauthProviderSchema,
   type NotifyWebhookInput,
 } from '../../shared/schemas';
@@ -86,6 +87,7 @@ import { enforceDmarc, fetchLogo, getSenderLogo, removeSenderLogo, setSenderLogo
 import { noteRecentSenders } from '../services/sender-logos';
 import { avatarFor, HOOK_COLUMNS, imageHash, recordResult, rowToHook, sendHook, type HookRow } from '../services/notify-webhooks';
 import {
+  assertAdminCanEnforceOAuthOnly,
   createOAuthProvider,
   deleteOAuthProvider,
   listAdminOAuthProviders,
@@ -987,4 +989,13 @@ admin.delete('/oauth/providers/:id', webOnly, async (c) => {
   const name = await deleteOAuthProvider(c.env.DB, settings, id);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_deleted', target: name, ip: clientIp(c) });
   return c.json({ ok: true });
+});
+
+admin.post('/oauth/policy', webOnly, async (c) => {
+  const { enabled } = await body(c, oauthOnlySchema);
+  const user = currentUser(c);
+  if (enabled) await assertAdminCanEnforceOAuthOnly(c.env.DB, user.id);
+  await saveSettings(c.env.DB, { oauthOnly: enabled ? 'on' : 'off' });
+  await audit(c.env.DB, { userId: user.id, action: 'oauth.policy_updated', details: { oauthOnly: enabled }, ip: clientIp(c) });
+  return c.json({ ok: true, oauthOnly: enabled });
 });

@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { body } from '../lib/validate';
-import { apiKeySchema, deviceUpdateSchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
+import { apiKeySchema, deviceUpdateSchema, oauthOnlySchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
 import { createPairing, decidePairing, listDevices, pairingStatus, removeDeviceAdmin } from '../services/devices';
 import { intParam } from '../lib/validate';
 import { all, first, run } from '../db/db';
@@ -18,7 +18,7 @@ import { newApiKey } from '../auth/api-key';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { getOrGenerateVapidKeys, notifyUser } from '../services/webpush';
-import { beginOAuthFlow, listUserOAuthStatuses, unlinkOAuthAccount } from '../services/oauth';
+import { beginOAuthFlow, listUserOAuthStatuses, setUserOAuthOnly, unlinkOAuthAccount } from '../services/oauth';
 
 export const account = new Hono<AppBindings>();
 
@@ -104,6 +104,18 @@ account.delete('/oauth/:providerId', async (c) => {
   await unlinkOAuthAccount(c.env.DB, user.id, providerId);
   await audit(c.env.DB, { userId: user.id, action: 'account.oauth_unlinked', target: String(providerId), ip: clientIp(c) });
   return c.json({ ok: true });
+});
+
+account.post('/oauth/oauth-only', async (c) => {
+  const user = currentUser(c);
+  const { enabled } = await body(c, oauthOnlySchema);
+  await setUserOAuthOnly(c.env.DB, user.id, enabled);
+  await audit(c.env.DB, {
+    userId: user.id,
+    action: enabled ? 'account.oauth_only_enabled' : 'account.oauth_only_disabled',
+    ip: clientIp(c),
+  });
+  return c.json({ ok: true, oauthOnly: enabled });
 });
 
 account.get('/sessions', async (c) => {

@@ -209,7 +209,7 @@ export async function resetUserPassword(env: Env, actor: SessionUser, id: number
   if (u.role === 'owner' && actor.id !== u.id) throw forbidden('Only the owner can reset the owner password.');
   const password = generatePassword();
   await env.DB.batch([
-    env.DB.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').bind(await hashPassword(password), id),
+    env.DB.prepare('UPDATE users SET password_hash = ?, must_change_password = 1, oauth_only = 0 WHERE id = ?').bind(await hashPassword(password), id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
     // A reset is how a lost or taken-over account is recovered: keys made before it go too.
     env.DB.prepare('DELETE FROM api_keys WHERE user_id = ?').bind(id),
