@@ -1,5 +1,6 @@
 // Shapes of API responses, as the web app uses them.
 import type { ProviderType, Role } from '../../shared/constants';
+import type { OAuthBrand } from '../../shared/oauth';
 
 export interface Address {
   name: string;
@@ -24,7 +25,56 @@ export interface SessionUser {
   role: Role;
   mustChangePassword: boolean;
   totpEnabled: boolean;
+  oauthOnly: boolean;
   preferences: Record<string, unknown>;
+}
+
+export interface PublicOAuthProvider {
+  id: number;
+  name: string;
+  brand: OAuthBrand;
+}
+
+export interface PublicOAuthConfig {
+  oauthOnly: boolean;
+  providers: PublicOAuthProvider[];
+}
+
+export interface AdminOAuthProvider {
+  id: number;
+  name: string;
+  brand: OAuthBrand;
+  enabled: boolean;
+  clientId: string;
+  hasClientSecret: boolean;
+  issuerUrl: string | null;
+  authorizationUrl: string | null;
+  tokenUrl: string | null;
+  userinfoUrl: string | null;
+  scopes: string;
+  linkedAccounts: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminOAuthSettings {
+  oauthOnly: boolean;
+  adminLinked: boolean;
+  callbackUrl: string;
+  providers: AdminOAuthProvider[];
+}
+
+export interface UserOAuthProviderStatus {
+  id: number;
+  name: string;
+  brand: OAuthBrand;
+  enabled: boolean;
+  linked: {
+    email: string | null;
+    displayName: string | null;
+    createdAt: number;
+    lastUsedAt: number | null;
+  } | null;
 }
 
 export interface Label {

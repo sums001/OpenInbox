@@ -9,6 +9,7 @@ export interface SessionUser {
   role: Role;
   mustChangePassword: boolean;
   totpEnabled: boolean;
+  oauthOnly: boolean;
   preferences: Record<string, unknown>;
 }
 
