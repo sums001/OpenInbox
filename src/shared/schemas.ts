@@ -355,3 +355,22 @@ export const pushUnsubscribeSchema = z.object({
   endpoint: z.string().trim().max(1000),
 });
 
+export const passkeyRegisterVerifySchema = z.object({
+  challengeId: z.string().min(10).max(128),
+  name: z.string().trim().min(1, 'Name your passkey.').max(60).default('Passkey'),
+  credential: z.record(z.string(), z.unknown()),
+});
+
+export const passkeyOnlySchema = z.object({
+  enabled: z.boolean(),
+});
+
+export const passkeyLoginOptionsSchema = z.object({
+  email: z.string().trim().max(254).optional(),
+});
+
+export const passkeyLoginVerifySchema = z.object({
+  challengeId: z.string().min(10).max(128),
+  credential: z.record(z.string(), z.unknown()),
+});
+
