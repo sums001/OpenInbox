@@ -4,23 +4,26 @@ import type { AppBindings } from '../types';
 import { body, intParam } from '../lib/validate';
 import { loginSchema, oauthStartSchema, recoverSchema, totpSchema } from '../../shared/schemas';
 import { isSetupComplete, loadSettings, saveSettings } from '../db/settings';
-import { first } from '../db/db';
+import { first, run } from '../db/db';
 import { createSession, destroySession, ensureCsrfCookie } from '../auth/session';
 import { accountKey, assertNotLimited, clearFailures, clientIpKey, KEY_CHECK_PER_IP, knownLogin, limitedError, limitedFor, LOGIN_PER_ACCOUNT, LOGIN_PER_IP, recordFailure, rememberLogin } from '../auth/rate-limit';
 import { clientIp } from '../auth/middleware';
 import { DUMMY_HASH, verifyPassword } from '../lib/password';
 import { decrypt, safeEqual } from '../lib/crypto';
 import { hashRecoveryCode, matchTotpStep } from '../lib/totp';
-import { errorMessage, HttpError, unauthorized } from '../lib/errors';
+import { errorMessage, badRequest, HttpError, unauthorized } from '../lib/errors';
 import { parseJson } from '../lib/json';
 import { changePassword, invalidLogin, ownerUser, touchLogin, type UserRow } from '../services/users';
 import {
   beginOAuthFlow,
   completeOAuthCallback,
+  consumeOAuthInvite,
   consumeOAuthState,
   findLinkedUserForLogin,
   linkOAuthAccount,
   listPublicOAuthConfig,
+  validateOAuthInvite,
+  validateOAuthInviteById,
 } from '../services/oauth';
 import { audit } from '../services/audit';
 
@@ -96,11 +99,38 @@ auth.get('/oauth/providers', async (c) => {
   return c.json(await listPublicOAuthConfig(c.env.DB, c.get('settings')));
 });
 
+auth.get('/oauth/invite/:token', async (c) => {
+  await assertNotLimited(c.env.DB, clientIpKey('login', clientIp(c)), LOGIN_PER_IP);
+  const invite = await validateOAuthInvite(c.env.DB, c.req.param('token'));
+  const config = await listPublicOAuthConfig(c.env.DB, c.get('settings'));
+  if (config.providers.length === 0) {
+    throw badRequest('No OAuth providers are currently enabled. Ask an admin.', 'no_oauth_providers');
+  }
+  return c.json({
+    username: invite.email,
+    displayName: invite.name,
+    expiresAt: invite.expiresAt,
+    providers: config.providers,
+  });
+});
+
 auth.post('/oauth/:providerId/start', async (c) => {
   const ip = clientIp(c);
   await assertNotLimited(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
-  const input = await body(c, oauthStartSchema).catch(() => ({ next: undefined }));
+  const input = await body(c, oauthStartSchema).catch(() => ({ next: undefined, inviteToken: undefined }));
   const nextPath = safeNextPath(input.next);
+  if (input.inviteToken) {
+    const invite = await validateOAuthInvite(c.env.DB, input.inviteToken);
+    return c.json(
+      await beginOAuthFlow(c.env.DB, intParam(c, 'providerId'), {
+        intent: 'invite',
+        userId: invite.userId,
+        inviteId: invite.inviteId,
+        reqUrl: c.req.url,
+        nextPath,
+      }),
+    );
+  }
   return c.json(
     await beginOAuthFlow(c.env.DB, intParam(c, 'providerId'), {
       intent: 'login',
@@ -158,6 +188,44 @@ auth.get('/oauth/callback', async (c) => {
       return c.redirect('/settings/security?oauth_linked=1', 302);
     } catch (e) {
       return redirectError('/settings/security', errorMessage(e));
+    }
+  }
+
+  if (stateRow.intent === 'invite') {
+    if (!stateRow.invite_id || !stateRow.user_id) {
+      return redirectError('/login', 'This invite link is not valid.');
+    }
+    try {
+      await validateOAuthInviteById(c.env.DB, stateRow.invite_id);
+      const existing = await first<{ user_id: number }>(
+        c.env.DB,
+        'SELECT user_id FROM oauth_accounts WHERE provider_id = ? AND provider_user_id = ?',
+        provider.id,
+        identity.providerUserId,
+      );
+      if (existing && existing.user_id !== stateRow.user_id) {
+        return redirectError(
+          '/login',
+          `This ${provider.name} account is already linked to another OpenInbox user.`,
+        );
+      }
+      const invitedUser = await consumeOAuthInvite(c.env.DB, stateRow.invite_id);
+      await linkOAuthAccount(c.env.DB, invitedUser.id, provider.id, identity);
+      if (invitedUser.must_change_password) {
+        await run(c.env.DB, 'UPDATE users SET must_change_password = 0 WHERE id = ?', invitedUser.id);
+        invitedUser.must_change_password = 0;
+      }
+      await audit(c.env.DB, {
+        userId: invitedUser.id,
+        action: 'account.oauth_invite_accepted',
+        target: provider.name,
+        details: { email: identity.email },
+        ip,
+      });
+      await completeLoginSession(c, invitedUser, ip, { method: 'oauth_invite', provider: provider.name });
+      return c.redirect(safeNextPath(stateRow.next_path), 302);
+    } catch (e) {
+      return redirectError('/login', errorMessage(e));
     }
   }
 

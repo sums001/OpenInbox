@@ -77,6 +77,13 @@ export interface UserOAuthProviderStatus {
   } | null;
 }
 
+export interface OAuthInviteInfo {
+  username: string;
+  displayName: string;
+  expiresAt: number;
+  providers: PublicOAuthProvider[];
+}
+
 export interface Label {
   id: number;
   name: string;

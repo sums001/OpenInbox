@@ -1,7 +1,8 @@
 // Users: the owner claim at setup, admin-created users, and password management.
 import type { Env } from '../env';
 import { all, first, isUniqueViolation, run } from '../db/db';
-import { clearSettingsCache } from '../db/settings';
+import { clearSettingsCache, type AppSettings } from '../db/settings';
+import { createOAuthInviteStatements, hasEnabledOAuthProviders } from './oauth';
 import { newId } from '../lib/ids';
 import { badRequest, conflict, forbidden, HttpError, notFound } from '../lib/errors';
 import { hashPassword, passwordProblem } from '../lib/password';
@@ -136,12 +137,32 @@ export interface CreateUserInput {
   newMailbox?: { localPart: string; domainId: number } | null;
   mailboxIds?: number[];
   password?: string;
+  authMode?: 'password' | 'oauth_invite';
 }
 
-export async function createUser(env: Env, actor: SessionUser, input: CreateUserInput, ip: string): Promise<{ id: number; email: string; password: string }> {
+export type CreateUserResult =
+  | { id: number; email: string; authMode: 'password'; password: string }
+  | { id: number; email: string; authMode: 'oauth_invite'; inviteToken: string; inviteExpiresAt: number };
+
+export async function createUser(
+  env: Env,
+  actor: SessionUser,
+  input: CreateUserInput,
+  ip: string,
+  settings?: AppSettings,
+): Promise<CreateUserResult> {
   if (input.role === 'admin' && actor.role !== 'owner' && actor.role !== 'admin') throw forbidden();
-  const password = input.password || generatePassword();
-  assertPassword(password);
+  const oauthOnly = settings?.oauthOnly === 'on';
+  const authMode: 'password' | 'oauth_invite' = input.authMode ?? (oauthOnly ? 'oauth_invite' : 'password');
+  if (oauthOnly && authMode === 'password') {
+    throw badRequest('Password onboarding is disabled while OAuth-only login is enforced. Use an OAuth invite link instead.', 'oauth_only');
+  }
+  if (authMode === 'oauth_invite' && !(await hasEnabledOAuthProviders(env.DB))) {
+    throw badRequest('Enable at least one OAuth provider before creating an OAuth invite link.', 'no_oauth_providers');
+  }
+
+  const password = authMode === 'oauth_invite' ? randomToken(32) : (input.password || generatePassword());
+  if (authMode === 'password') assertPassword(password);
   const userId = newId();
   const now = Date.now();
   const statements: D1PreparedStatement[] = [];
@@ -158,19 +179,27 @@ export async function createUser(env: Env, actor: SessionUser, input: CreateUser
   }
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw badRequest('Enter a valid login email.');
   for (const mailboxId of input.mailboxIds ?? []) statements.push(memberStatement(env.DB, mailboxId, userId, true));
+
+  const invite = authMode === 'oauth_invite' ? await createOAuthInviteStatements(env.DB, userId, actor.id) : null;
+  const mustChangePassword = authMode === 'oauth_invite' ? 0 : 1;
+
   try {
     await env.DB.batch([
       env.DB.prepare(
-        'INSERT INTO users (id, email, name, password_hash, role, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
-      ).bind(userId, email, input.name.trim(), await hashPassword(password), input.role, now),
+        'INSERT INTO users (id, email, name, password_hash, role, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).bind(userId, email, input.name.trim(), await hashPassword(password), input.role, mustChangePassword, now),
       ...statements,
-      auditStmt(env.DB, { userId: actor.id, action: 'user.created', target: email, details: { role: input.role }, ip }),
+      ...(invite ? invite.statements : []),
+      auditStmt(env.DB, { userId: actor.id, action: 'user.created', target: email, details: { role: input.role, authMode }, ip }),
     ]);
   } catch (e) {
     if (isUniqueViolation(e)) throw conflict(`${email} already has an account or is in use.`);
     throw e;
   }
-  return { id: userId, email, password };
+  if (invite) {
+    return { id: userId, email, authMode: 'oauth_invite', inviteToken: invite.token, inviteExpiresAt: invite.expiresAt };
+  }
+  return { id: userId, email, authMode: 'password', password };
 }
 
 export async function updateUser(

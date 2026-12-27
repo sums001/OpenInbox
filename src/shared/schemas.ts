@@ -46,6 +46,7 @@ export const createUserSchema = z.object({
   newMailbox: z.object({ localPart: z.string().trim().min(1).max(64), domainId: id }).nullable().optional(),
   mailboxIds: z.array(id).max(100).optional(),
   password: z.string().max(256).optional(),
+  authMode: z.enum(['password', 'oauth_invite']).optional(),
 });
 
 export const updateUserSchema = z.object({
@@ -393,6 +394,7 @@ export const oauthProviderSchema = z
 
 export const oauthStartSchema = z.object({
   next: z.string().max(500).optional(),
+  inviteToken: z.string().trim().min(20).max(120).optional(),
 });
 
 export const oauthOnlySchema = z.object({

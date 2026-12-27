@@ -35,7 +35,7 @@ import { all, first, run } from '../db/db';
 import { loadSettings, rawSetting, saveSettings, setRawSetting, type AppSettings } from '../db/settings';
 import { clientIp, currentUser } from '../auth/middleware';
 import { assertWebApp, webOnly } from '../auth/api-key';
-import { badRequest, conflict, errorMessage, HttpError, notFound } from '../lib/errors';
+import { badRequest, conflict, errorMessage, forbidden, HttpError, notFound } from '../lib/errors';
 import { decrypt, encrypt, encryptJson } from '../lib/crypto';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
@@ -44,7 +44,7 @@ import { audit } from '../services/audit';
 import { overview } from '../services/overview';
 import { cloudflareUsage, growthEstimate, storageSummary } from '../services/usage';
 import { checkForUpdate } from '../services/updates';
-import { createUser, deleteUser, listUsers, resetUserPassword, resetUserTotp, updateUser } from '../services/users';
+import { createUser, deleteUser, getUser, listUsers, resetUserPassword, resetUserTotp, updateUser } from '../services/users';
 import {
   addAlias,
   createMailbox,
@@ -88,8 +88,10 @@ import { noteRecentSenders } from '../services/sender-logos';
 import { avatarFor, HOOK_COLUMNS, imageHash, recordResult, rowToHook, sendHook, type HookRow } from '../services/notify-webhooks';
 import {
   assertAdminCanEnforceOAuthOnly,
+  createOAuthInvite,
   createOAuthProvider,
   deleteOAuthProvider,
+  hasEnabledOAuthProviders,
   listAdminOAuthProviders,
   oauthCallbackUrl,
   updateOAuthProvider,
@@ -130,7 +132,20 @@ admin.get('/users', async (c) => c.json(await listUsers(c.env.DB)));
 
 admin.post('/users', async (c) => {
   const input = await body(c, createUserSchema);
-  return c.json(await createUser(c.env, currentUser(c), input, clientIp(c)));
+  return c.json(await createUser(c.env, currentUser(c), input, clientIp(c), await settingsOf(c)));
+});
+
+admin.post('/users/:id/oauth-invite', webOnly, async (c) => {
+  const actor = currentUser(c);
+  if (!(await hasEnabledOAuthProviders(c.env.DB))) {
+    throw badRequest('Enable at least one OAuth provider before creating an OAuth invite link.', 'no_oauth_providers');
+  }
+  const target = await getUser(c.env.DB, intParam(c, 'id'));
+  if (target.status !== 'active') throw badRequest('Enable this user account before creating an invite link.');
+  if (target.role === 'owner' && actor.id !== target.id) throw forbidden('Only the owner can change the owner account.');
+  const { token, expiresAt } = await createOAuthInvite(c.env.DB, target.id, actor.id);
+  await audit(c.env.DB, { userId: actor.id, action: 'user.oauth_invite_created', target: target.email, ip: clientIp(c) });
+  return c.json({ email: target.email, name: target.name, inviteToken: token, inviteExpiresAt: expiresAt });
 });
 
 admin.patch('/users/:id', async (c) => {
