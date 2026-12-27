@@ -1,8 +1,8 @@
 // Sign in (with optional TOTP), sign out, session info, and owner recovery with ENCRYPTION_KEY.
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppBindings } from '../types';
 import { body } from '../lib/validate';
-import { loginSchema, recoverSchema, totpSchema } from '../../shared/schemas';
+import { loginSchema, passkeyLoginOptionsSchema, passkeyLoginVerifySchema, recoverSchema, totpSchema } from '../../shared/schemas';
 import { isSetupComplete, loadSettings } from '../db/settings';
 import { first } from '../db/db';
 import { createSession, destroySession, ensureCsrfCookie } from '../auth/session';
@@ -14,9 +14,22 @@ import { hashRecoveryCode, matchTotpStep } from '../lib/totp';
 import { HttpError, unauthorized } from '../lib/errors';
 import { parseJson } from '../lib/json';
 import { changePassword, invalidLogin, ownerUser, touchLogin, type UserRow } from '../services/users';
+import { beginPasskeyAuthentication, finishPasskeyAuthentication } from '../services/passkeys';
 import { audit } from '../services/audit';
 
 export const auth = new Hono<AppBindings>();
+
+async function completeLogin(c: Context<AppBindings>, user: UserRow, ip: string, details?: Record<string, unknown>) {
+  await clearFailures(c.env.DB, accountKey('login', user.email));
+  const mfa = !!user.totp_enabled;
+  await createSession(c, user.id, mfa);
+  if (!mfa) {
+    await touchLogin(c.env.DB, user.id);
+    await rememberLogin(c.env.DB, user.id, ip);
+    await audit(c.env.DB, { userId: user.id, action: 'auth.login', details: details ?? null, ip });
+  }
+  return c.json({ ok: true, mfaRequired: mfa, mustChangePassword: !!user.must_change_password });
+}
 
 auth.get('/session', async (c) => {
   ensureCsrfCookie(c);
@@ -51,6 +64,9 @@ auth.post('/login', async (c) => {
     await recordFailure(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
     throw limitedError(accountWait);
   }
+  if (user && user.status === 'active' && user.passkey_only) {
+    throw new HttpError(403, 'passkey_only', 'Password sign-in is disabled for this account. Please sign in with a passkey.');
+  }
   const ok = await verifyPassword(password, user?.password_hash ?? DUMMY_HASH);
   if (!user || !ok || user.status !== 'active') {
     await recordFailure(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
@@ -58,15 +74,29 @@ auth.post('/login', async (c) => {
     if (user && ok && user.status !== 'active') throw new HttpError(403, 'disabled', 'This account is disabled. Ask an admin.');
     throw invalidLogin();
   }
-  await clearFailures(c.env.DB, accountKey('login', email));
-  const mfa = !!user.totp_enabled;
-  await createSession(c, user.id, mfa);
-  if (!mfa) {
-    await touchLogin(c.env.DB, user.id);
-    await rememberLogin(c.env.DB, user.id, ip);
-    await audit(c.env.DB, { userId: user.id, action: 'auth.login', ip });
+  return completeLogin(c, user, ip);
+});
+
+auth.post('/passkey/options', async (c) => {
+  const ip = clientIp(c);
+  await assertNotLimited(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
+  const { email } = await body(c, passkeyLoginOptionsSchema);
+  return c.json(await beginPasskeyAuthentication(c.env.DB, c.req.url, email));
+});
+
+auth.post('/passkey/verify', async (c) => {
+  const ip = clientIp(c);
+  await assertNotLimited(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
+  const { challengeId, credential } = await body(c, passkeyLoginVerifySchema);
+  try {
+    const { user } = await finishPasskeyAuthentication(c.env.DB, challengeId, credential);
+    return completeLogin(c, user, ip, { method: 'passkey' });
+  } catch (e) {
+    if (e instanceof HttpError && e.code === 'invalid_passkey') {
+      await recordFailure(c.env.DB, clientIpKey('login', ip), LOGIN_PER_IP);
+    }
+    throw e;
   }
-  return c.json({ ok: true, mfaRequired: mfa, mustChangePassword: !!user.must_change_password });
 });
 
 auth.post('/2fa', async (c) => {
@@ -131,7 +161,7 @@ auth.post('/recover', async (c) => {
   await changePassword(c.env.DB, owner.id, newPassword);
   // So the owner can sign in at once, from wherever they are.
   await clearFailures(c.env.DB, accountKey('login', owner.email));
-  await c.env.DB.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL, status = ? WHERE id = ?').bind('active', owner.id).run();
+  await c.env.DB.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL, passkey_only = 0, status = ? WHERE id = ?').bind('active', owner.id).run();
   // Recovery assumes the account may have been taken over: API keys made before it stop working.
   await c.env.DB.prepare('DELETE FROM api_keys WHERE user_id = ?').bind(owner.id).run();
   await audit(c.env.DB, { userId: owner.id, action: 'auth.owner_recovered', ip });

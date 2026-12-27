@@ -1,15 +1,19 @@
 // Passkey (WebAuthn) registration, management, and per-user passkey-only policy.
 import {
+  generateAuthenticationOptions,
   generateRegistrationOptions,
+  verifyAuthenticationResponse,
   verifyRegistrationResponse,
+  type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { all, first, isUniqueViolation, run } from '../db/db';
-import { randomToken, toBase64Url } from '../lib/crypto';
-import { badRequest, conflict, notFound } from '../lib/errors';
+import { fromBase64Url, randomToken, toBase64Url } from '../lib/crypto';
+import { badRequest, conflict, HttpError, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import type { SessionUser } from '../types';
+import type { UserRow } from './users';
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const MAX_PASSKEYS = 20;
@@ -235,4 +239,107 @@ export async function setPasskeyOnly(db: D1Database, userId: number, enabled: bo
     }
   }
   await run(db, 'UPDATE users SET passkey_only = ? WHERE id = ?', enabled ? 1 : 0, userId);
+}
+
+export async function beginPasskeyAuthentication(db: D1Database, reqUrl: string, email?: string) {
+  const { rpID, origin } = rpFromUrl(reqUrl);
+  let allowCredentials: { id: string; transports?: string[] }[] | undefined;
+
+  const trimmed = email?.trim().toLowerCase();
+  if (trimmed) {
+    const user = await first<{ id: number }>(db, "SELECT id FROM users WHERE email = ? AND status = 'active'", trimmed);
+    if (user) {
+      const rows = await all<Pick<PasskeyRow, 'credential_id' | 'transports'>>(
+        db,
+        'SELECT credential_id, transports FROM passkeys WHERE user_id = ?',
+        user.id,
+      );
+      if (rows.length > 0) {
+        allowCredentials = rows.map((r) => ({
+          id: r.credential_id,
+          transports: parseJson<string[]>(r.transports, []),
+        }));
+      }
+    }
+  }
+
+  const options = await generateAuthenticationOptions({
+    rpID,
+    userVerification: 'preferred',
+    ...(allowCredentials ? { allowCredentials } : {}),
+  });
+  const challengeId = await storeChallenge(db, {
+    userId: null,
+    kind: 'authentication',
+    challenge: options.challenge,
+    rpID,
+    origin,
+  });
+  return { challengeId, options };
+}
+
+export async function finishPasskeyAuthentication(
+  db: D1Database,
+  challengeId: string,
+  credential: Record<string, unknown>,
+): Promise<{ user: UserRow; passkeyName: string }> {
+  const ch = await consumeChallenge(db, challengeId, 'authentication');
+  if (!ch) throw badRequest('Sign-in prompt expired. Try again.', 'challenge_expired');
+
+  const credentialId = typeof credential.id === 'string' ? credential.id : '';
+  if (!credentialId) throw new HttpError(401, 'invalid_passkey', 'Passkey not recognized.');
+
+  const row = await first<
+    UserRow & {
+      passkey_id: number;
+      passkey_name: string;
+      credential_id: string;
+      public_key: string;
+      counter: number;
+      transports: string;
+    }
+  >(
+    db,
+    `SELECT u.*, p.id AS passkey_id, p.name AS passkey_name, p.credential_id, p.public_key, p.counter, p.transports
+       FROM passkeys p JOIN users u ON u.id = p.user_id
+      WHERE p.credential_id = ?`,
+    credentialId,
+  );
+  if (!row) throw new HttpError(401, 'invalid_passkey', 'Passkey not recognized.');
+
+  let verification;
+  try {
+    verification = await verifyAuthenticationResponse({
+      response: credential as unknown as AuthenticationResponseJSON,
+      expectedChallenge: ch.challenge,
+      expectedOrigin: ch.origin,
+      expectedRPID: ch.rp_id,
+      credential: {
+        id: row.credential_id,
+        publicKey: new Uint8Array(fromBase64Url(row.public_key)),
+        counter: row.counter,
+        transports: parseJson<string[]>(row.transports, []),
+      },
+      requireUserVerification: false,
+    });
+  } catch {
+    throw new HttpError(401, 'invalid_passkey', 'Passkey verification failed.');
+  }
+
+  if (!verification.verified) {
+    throw new HttpError(401, 'invalid_passkey', 'Passkey verification failed.');
+  }
+  if (row.status !== 'active') {
+    throw new HttpError(403, 'disabled', 'This account is disabled. Ask an admin.');
+  }
+
+  await run(
+    db,
+    'UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?',
+    verification.authenticationInfo.newCounter,
+    Date.now(),
+    row.passkey_id,
+  );
+
+  return { user: row, passkeyName: row.passkey_name };
 }
