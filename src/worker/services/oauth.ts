@@ -5,11 +5,12 @@ import { all, first, run } from '../db/db';
 import { decrypt, encrypt, fromBase64Url, randomToken, sha256Hex, toBase64Url } from '../lib/crypto';
 import { badRequest, conflict, HttpError, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
-import { detectOAuthBrand, type OAuthBrand } from '../../shared/oauth';
+import { detectOAuthBrand, isLocalHttpHost, isSafeOAuthEndpointUrl, type OAuthBrand } from '../../shared/oauth';
 import type { UserRow } from './users';
 
 const STATE_TTL_MS = 10 * 60_000;
 const DISCOVERY_TTL_MS = 10 * 60_000;
+const DISCOVERY_MAX_ENTRIES = 50;
 const INVITE_TTL_MS = 7 * 86_400_000;
 export const OAUTH_REAUTH_TTL_MS = 5 * 60_000;
 
@@ -32,6 +33,7 @@ export interface OAuthStateRow {
   state: string;
   provider_id: number;
   user_id: number | null;
+  session_id: string | null;
   invite_id: number | null;
   intent: 'login' | 'link' | 'invite' | 'reauth';
   code_verifier: string;
@@ -78,44 +80,42 @@ export function oauthCallbackUrl(reqUrl: string, appUrl?: string | null): string
   return `${base}/api/auth/oauth/callback`;
 }
 
-function assertSafeEndpoint(url: string, label: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new HttpError(502, 'oauth_invalid_endpoint', `OAuth provider returned an invalid ${label}.`);
+function assertSafeEndpoint(url: string, label: string, allowLocalHttp: boolean): string {
+  if (!isSafeOAuthEndpointUrl(url, allowLocalHttp)) {
+    throw new HttpError(502, 'oauth_invalid_endpoint', `OAuth provider ${label} must be a public HTTPS URL.`);
   }
-  const ok =
-    parsed.protocol === 'https:' ||
-    (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'));
-  if (!ok) {
-    throw new HttpError(502, 'oauth_invalid_endpoint', `OAuth provider ${label} must use HTTPS.`);
-  }
-  return parsed.toString();
+  return new URL(url).toString();
 }
 
-async function fetchDiscovery(issuerUrl: string): Promise<DiscoveryDoc> {
+async function fetchDiscovery(issuerUrl: string, allowLocalHttp: boolean): Promise<DiscoveryDoc> {
   const normalized = issuerUrl.replace(/\/+$/, '');
   const cached = discoveryCache.get(normalized);
   if (cached && Date.now() - cached.at < DISCOVERY_TTL_MS) return cached.doc;
 
-  const url = assertSafeEndpoint(`${normalized}/.well-known/openid-configuration`, 'discovery URL');
-  const res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'OpenInbox' } });
+  const url = assertSafeEndpoint(`${normalized}/.well-known/openid-configuration`, 'discovery URL', allowLocalHttp);
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json', 'User-Agent': 'OpenInbox' },
+    redirect: 'manual',
+  });
   if (!res.ok) {
     throw new HttpError(502, 'oauth_discovery_failed', `Failed to load OIDC discovery document (${res.status}) from ${normalized}.`);
   }
   const doc = (await res.json()) as DiscoveryDoc;
+  if (discoveryCache.size >= DISCOVERY_MAX_ENTRIES) {
+    const oldest = discoveryCache.keys().next().value;
+    if (oldest !== undefined) discoveryCache.delete(oldest);
+  }
   discoveryCache.set(normalized, { at: Date.now(), doc });
   return doc;
 }
 
-async function resolveEndpoints(provider: OAuthProviderRow): Promise<ResolvedEndpoints> {
+async function resolveEndpoints(provider: OAuthProviderRow, allowLocalHttp: boolean): Promise<ResolvedEndpoints> {
   let authorizationUrl = provider.authorization_url?.trim() || '';
   let tokenUrl = provider.token_url?.trim() || '';
   let userinfoUrl = provider.userinfo_url?.trim() || '';
 
   if (provider.issuer_url && (!authorizationUrl || !tokenUrl || !userinfoUrl)) {
-    const doc = await fetchDiscovery(provider.issuer_url);
+    const doc = await fetchDiscovery(provider.issuer_url, allowLocalHttp);
     authorizationUrl ||= doc.authorization_endpoint ?? '';
     tokenUrl ||= doc.token_endpoint ?? '';
     userinfoUrl ||= doc.userinfo_endpoint ?? '';
@@ -126,9 +126,9 @@ async function resolveEndpoints(provider: OAuthProviderRow): Promise<ResolvedEnd
   }
 
   return {
-    authorizationUrl: assertSafeEndpoint(authorizationUrl, 'authorization URL'),
-    tokenUrl: assertSafeEndpoint(tokenUrl, 'token URL'),
-    userinfoUrl: userinfoUrl ? assertSafeEndpoint(userinfoUrl, 'userinfo URL') : null,
+    authorizationUrl: assertSafeEndpoint(authorizationUrl, 'authorization URL', allowLocalHttp),
+    tokenUrl: assertSafeEndpoint(tokenUrl, 'token URL', allowLocalHttp),
+    userinfoUrl: userinfoUrl ? assertSafeEndpoint(userinfoUrl, 'userinfo URL', allowLocalHttp) : null,
   };
 }
 
@@ -154,7 +154,14 @@ export async function consumeOAuthState(db: D1Database, state: string): Promise<
 export async function beginOAuthFlow(
   db: D1Database,
   providerId: number,
-  opts: { intent: 'login' | 'link' | 'invite' | 'reauth'; userId: number | null; inviteId?: number | null; reqUrl: string; nextPath?: string | null },
+  opts: {
+    intent: 'login' | 'link' | 'invite' | 'reauth';
+    userId: number | null;
+    sessionId?: string | null;
+    inviteId?: number | null;
+    reqUrl: string;
+    nextPath?: string | null;
+  },
 ): Promise<{ url: string }> {
   const provider = await first<OAuthProviderRow>(
     db,
@@ -163,7 +170,8 @@ export async function beginOAuthFlow(
   );
   if (!provider) throw notFound('OAuth provider not found or disabled.');
 
-  const endpoints = await resolveEndpoints(provider);
+  const allowLocalHttp = isLocalHttpHost(opts.reqUrl);
+  const endpoints = await resolveEndpoints(provider, allowLocalHttp);
   const state = randomToken(24);
   const codeVerifier = randomToken(32);
   const codeChallenge = await pkceChallenge(codeVerifier);
@@ -175,9 +183,21 @@ export async function beginOAuthFlow(
     db.prepare('DELETE FROM oauth_states WHERE expires_at < ?').bind(now),
     db
       .prepare(
-        'INSERT INTO oauth_states (state, provider_id, user_id, invite_id, intent, code_verifier, redirect_uri, next_path, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO oauth_states (state, provider_id, user_id, session_id, invite_id, intent, code_verifier, redirect_uri, next_path, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .bind(state, provider.id, opts.userId, opts.inviteId ?? null, opts.intent, codeVerifier, redirectUri, opts.nextPath ?? null, now, now + STATE_TTL_MS),
+      .bind(
+        state,
+        provider.id,
+        opts.userId,
+        opts.sessionId ?? null,
+        opts.inviteId ?? null,
+        opts.intent,
+        codeVerifier,
+        redirectUri,
+        opts.nextPath ?? null,
+        now,
+        now + STATE_TTL_MS,
+      ),
   ]);
 
   const authUrl = new URL(endpoints.authorizationUrl);
@@ -240,6 +260,7 @@ export async function completeOAuthCallback(
   env: Env,
   code: string,
   state: string,
+  reqUrl?: string,
 ): Promise<{ stateRow: OAuthStateRow; provider: OAuthProviderRow; identity: OAuthIdentity }> {
   const stateRow = await consumeOAuthState(env.DB, state);
   if (!stateRow) {
@@ -255,7 +276,8 @@ export async function completeOAuthCallback(
     throw badRequest('This OAuth provider is no longer enabled.', 'provider_disabled');
   }
 
-  const endpoints = await resolveEndpoints(provider);
+  const allowLocalHttp = isLocalHttpHost(reqUrl ?? stateRow.redirect_uri);
+  const endpoints = await resolveEndpoints(provider, allowLocalHttp);
   const clientSecret = await decrypt(env, provider.client_secret);
 
   const form = new URLSearchParams({
@@ -275,6 +297,7 @@ export async function completeOAuthCallback(
       'User-Agent': 'OpenInbox',
     },
     body: form.toString(),
+    redirect: 'manual',
   });
 
   if (!tokenRes.ok) {
@@ -307,12 +330,31 @@ export async function completeOAuthCallback(
         Accept: 'application/json',
         'User-Agent': 'OpenInbox',
       },
+      redirect: 'manual',
     });
-    if (uRes.ok) {
-      const parsed = await uRes.json();
-      if (parsed && typeof parsed === 'object') userinfo = parsed as Record<string, unknown>;
-    } else if (!idClaims.sub) {
+    if (!uRes.ok) {
       throw new HttpError(502, 'oauth_userinfo_failed', `Could not fetch profile from OAuth provider (${uRes.status}).`);
+    }
+    const parsed = await uRes.json();
+    if (parsed && typeof parsed === 'object') userinfo = parsed as Record<string, unknown>;
+  }
+
+  // Validate basic OIDC claims whenever falling back to id_token without a userinfo response.
+  const hasUserinfoSub = !!(asNonEmptyString(userinfo.sub) ?? asNonEmptyString(userinfo.id));
+  if (!hasUserinfoSub && tokenBody.id_token) {
+    const aud = idClaims.aud;
+    const audOk = typeof aud === 'string' ? aud === provider.client_id : Array.isArray(aud) && aud.includes(provider.client_id);
+    if (!audOk) {
+      throw new HttpError(502, 'oauth_invalid_token', 'OAuth provider returned an ID token for a different client.');
+    }
+    if (typeof idClaims.exp === 'number' && idClaims.exp * 1000 < Date.now() - 60_000) {
+      throw new HttpError(502, 'oauth_invalid_token', 'OAuth provider returned an expired ID token.');
+    }
+    if (provider.issuer_url && typeof idClaims.iss === 'string') {
+      const expectedIss = provider.issuer_url.replace(/\/+$/, '');
+      if (idClaims.iss.replace(/\/+$/, '') !== expectedIss) {
+        throw new HttpError(502, 'oauth_invalid_token', 'OAuth provider returned an ID token with an unexpected issuer.');
+      }
     }
   }
 
@@ -390,7 +432,22 @@ export async function listAdminOAuthProviders(db: D1Database): Promise<AdminOAut
   }));
 }
 
-export async function createOAuthProvider(env: Env, input: OAuthProviderInput): Promise<{ id: number }> {
+function assertConfigUrlsSafe(input: OAuthProviderInput, allowLocalHttp: boolean): void {
+  const fields: [string | null | undefined, string][] = [
+    [input.issuerUrl, 'issuer URL'],
+    [input.authorizationUrl, 'authorization URL'],
+    [input.tokenUrl, 'token URL'],
+    [input.userinfoUrl, 'userinfo URL'],
+  ];
+  for (const [val, label] of fields) {
+    if (val && !isSafeOAuthEndpointUrl(val, allowLocalHttp)) {
+      throw badRequest(`The ${label} must be a public HTTPS URL.`, 'invalid_endpoint');
+    }
+  }
+}
+
+export async function createOAuthProvider(env: Env, input: OAuthProviderInput, reqUrl?: string): Promise<{ id: number }> {
+  assertConfigUrlsSafe(input, reqUrl ? isLocalHttpHost(reqUrl) : false);
   const secret = input.clientSecret?.trim();
   if (!secret) throw badRequest('Enter the Client Secret.', 'missing_secret');
   const id = newId();
@@ -420,7 +477,9 @@ export async function updateOAuthProvider(
   settings: AppSettings,
   id: number,
   input: OAuthProviderInput,
+  reqUrl?: string,
 ): Promise<void> {
+  assertConfigUrlsSafe(input, reqUrl ? isLocalHttpHost(reqUrl) : false);
   const existing = await first<OAuthProviderRow>(env.DB, 'SELECT * FROM oauth_providers WHERE id = ?', id);
   if (!existing) throw notFound('OAuth provider not found.');
 

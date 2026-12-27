@@ -132,7 +132,9 @@ admin.get('/users', async (c) => c.json(await listUsers(c.env.DB)));
 
 admin.post('/users', async (c) => {
   const input = await body(c, createUserSchema);
-  return c.json(await createUser(c.env, currentUser(c), input, clientIp(c), await settingsOf(c)));
+  const settings = await settingsOf(c);
+  if (input.authMode === 'oauth_invite' || settings.oauthOnly === 'on') assertWebApp(c);
+  return c.json(await createUser(c.env, currentUser(c), input, clientIp(c), settings));
 });
 
 admin.post('/users/:id/oauth-invite', webOnly, async (c) => {
@@ -984,7 +986,7 @@ admin.get('/oauth', async (c) => {
 
 admin.post('/oauth/providers', webOnly, async (c) => {
   const input = await body(c, oauthProviderSchema);
-  const created = await createOAuthProvider(c.env, input);
+  const created = await createOAuthProvider(c.env, input, c.req.url);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_created', target: input.name, ip: clientIp(c) });
   return c.json(created);
 });
@@ -993,7 +995,7 @@ admin.put('/oauth/providers/:id', webOnly, async (c) => {
   const id = intParam(c, 'id');
   const input = await body(c, oauthProviderSchema);
   const settings = await settingsOf(c);
-  await updateOAuthProvider(c.env, settings, id, input);
+  await updateOAuthProvider(c.env, settings, id, input, c.req.url);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'oauth.provider_updated', target: input.name, ip: clientIp(c) });
   return c.json({ ok: true });
 });

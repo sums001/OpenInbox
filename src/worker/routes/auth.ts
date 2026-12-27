@@ -26,12 +26,13 @@ import {
   validateOAuthInvite,
   validateOAuthInviteById,
 } from '../services/oauth';
+import { sanitizeRelativePath } from '../../shared/oauth';
 import { audit } from '../services/audit';
 
 export const auth = new Hono<AppBindings>();
 
 function safeNextPath(next?: string | null): string {
-  return next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+  return sanitizeRelativePath(next, '/');
 }
 
 function appendQuery(path: string, key: string, value: string): string {
@@ -175,7 +176,7 @@ auth.get('/oauth/callback', async (c) => {
 
   let outcome;
   try {
-    outcome = await completeOAuthCallback(c.env, code, state);
+    outcome = await completeOAuthCallback(c.env, code, state, c.req.url);
   } catch (e) {
     return redirectError('/login', errorMessage(e));
   }
@@ -186,7 +187,7 @@ auth.get('/oauth/callback', async (c) => {
   if (stateRow.intent === 'link') {
     const user = c.get('user');
     const session = c.get('session');
-    if (!user || session?.mfaPending || user.id !== stateRow.user_id) {
+    if (!user || !session || session.mfaPending || user.id !== stateRow.user_id || (stateRow.session_id && session.id !== stateRow.session_id)) {
       return redirectError('/login', 'Sign in first to finish linking your OAuth account.');
     }
     try {
@@ -208,7 +209,7 @@ auth.get('/oauth/callback', async (c) => {
     const returnTo = safeNextPath(stateRow.next_path || '/settings/api-keys');
     const user = c.get('user');
     const session = c.get('session');
-    if (!user || !session || session.mfaPending || user.id !== stateRow.user_id) {
+    if (!user || !session || session.mfaPending || user.id !== stateRow.user_id || (stateRow.session_id && session.id !== stateRow.session_id)) {
       return redirectError('/login', 'Sign in first to verify your identity.');
     }
     const matched = await first<{ id: number }>(

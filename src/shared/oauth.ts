@@ -167,3 +167,77 @@ export function oauthSignInLabel(provider: { name?: string | null; brand: OAuthB
   const name = provider.name?.trim();
   return name ? `Sign in with ${name}` : 'Sign in with OAuth';
 }
+
+// Rejects protocol-relative URLs, backslashes, control characters, and external origins.
+export function sanitizeRelativePath(input?: string | null, fallback = '/'): string {
+  if (!input || !input.startsWith('/') || input.startsWith('//') || input.startsWith('/\\')) {
+    return fallback;
+  }
+  if (input.includes('\\') || Array.from(input).some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(input, 'https://openinbox.local');
+    if (parsed.origin !== 'https://openinbox.local') return fallback;
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
+function isBlockedOAuthHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  // IPv6 literals: block loopback, unspecified, link-local, unique-local, and IPv4-mapped addresses.
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    if (/^(fe[89ab]|fc|fd)/i.test(host)) return true;
+    if (host.startsWith('::ffff:')) return true;
+    return false;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+  }
+  return false;
+}
+
+export function isLocalHttpHost(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeOAuthEndpointUrl(value: string, allowLocalHttp = false): boolean {
+  let u: URL;
+  try {
+    u = new URL(value);
+  } catch {
+    return false;
+  }
+  if (u.username || u.password) return false;
+  if (u.protocol === 'http:') {
+    return allowLocalHttp && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  }
+  if (u.protocol !== 'https:') return false;
+  return !isBlockedOAuthHost(u.hostname);
+}

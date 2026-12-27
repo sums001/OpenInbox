@@ -1,6 +1,7 @@
 // Request validation shared by the Worker (enforced) and the web app (form hints).
 import { z } from 'zod';
 import { API_SCOPES, LABEL_COLORS, PROVIDER_TYPES } from './constants';
+import { isSafeOAuthEndpointUrl } from './oauth';
 
 export const address = z.object({ name: z.string().max(200).default(''), address: z.string().trim().min(3).max(254) });
 const id = z.coerce.number().int().positive();
@@ -362,13 +363,7 @@ export const pushUnsubscribeSchema = z.object({
 });
 
 function isOAuthUrl(value: string): boolean {
-  try {
-    const u = new URL(value);
-    if (u.protocol === 'https:') return true;
-    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
-  } catch {
-    return false;
-  }
+  return isSafeOAuthEndpointUrl(value, true);
 }
 
 const optionalOAuthUrl = z

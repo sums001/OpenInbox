@@ -18,6 +18,7 @@ import { newApiKey, webOnly } from '../auth/api-key';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { getOrGenerateVapidKeys, notifyUser } from '../services/webpush';
+import { sanitizeRelativePath } from '../../shared/oauth';
 import { assertProviderLinkedToUser, beginOAuthFlow, consumeSessionOAuthReauth, listUserOAuthStatuses, setUserOAuthOnly, unlinkOAuthAccount } from '../services/oauth';
 
 export const account = new Hono<AppBindings>();
@@ -73,10 +74,13 @@ account.post('/2fa/enable', async (c) => {
 });
 
 account.post('/2fa/disable', async (c) => {
+  if (c.get('settings').oauthOnly === 'on') {
+    throw new HttpError(403, 'oauth_only', 'Password verification is disabled while OAuth-only login is enforced.');
+  }
   const user = currentUser(c);
   const { current } = await body(c, passwordChangeSchema.pick({ current: true }));
   const row = await first<UserRow>(c.env.DB, 'SELECT * FROM users WHERE id = ?', user.id);
-  if (!row || !(await verifyPassword(current, row.password_hash))) throw new HttpError(400, 'wrong_password', 'Your password is not correct.');
+  if (!row || !row.has_password || !(await verifyPassword(current, row.password_hash))) throw new HttpError(400, 'wrong_password', 'Your password is not correct.');
   await run(c.env.DB, 'UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL WHERE id = ?', user.id);
   await audit(c.env.DB, { userId: user.id, action: 'account.2fa_disabled', ip: clientIp(c) });
   return c.json({ ok: true });
@@ -90,11 +94,12 @@ account.get('/oauth', async (c) => {
   });
 });
 
-account.post('/oauth/:providerId/link', async (c) => {
+account.post('/oauth/:providerId/link', webOnly, async (c) => {
   const user = currentUser(c);
   const r = await beginOAuthFlow(c.env.DB, intParam(c, 'providerId'), {
     intent: 'link',
     userId: user.id,
+    sessionId: c.get('session')?.id ?? null,
     reqUrl: c.req.url,
     nextPath: '/settings/security',
   });
@@ -105,21 +110,19 @@ account.post('/oauth/:providerId/reauth', webOnly, async (c) => {
   const user = currentUser(c);
   const providerId = intParam(c, 'providerId');
   const input = await body(c, oauthReauthSchema).catch(() => ({ returnTo: undefined }));
-  const returnTo =
-    input.returnTo && input.returnTo.startsWith('/') && !input.returnTo.startsWith('//')
-      ? input.returnTo
-      : '/settings/api-keys';
+  const returnTo = sanitizeRelativePath(input.returnTo, '/settings/api-keys');
   await assertProviderLinkedToUser(c.env.DB, user.id, providerId);
   const r = await beginOAuthFlow(c.env.DB, providerId, {
     intent: 'reauth',
     userId: user.id,
+    sessionId: c.get('session')?.id ?? null,
     reqUrl: c.req.url,
     nextPath: returnTo,
   });
   return c.json(r);
 });
 
-account.delete('/oauth/:providerId', async (c) => {
+account.delete('/oauth/:providerId', webOnly, async (c) => {
   const user = currentUser(c);
   const providerId = intParam(c, 'providerId');
   await unlinkOAuthAccount(c.env.DB, user.id, providerId);
@@ -127,7 +130,7 @@ account.delete('/oauth/:providerId', async (c) => {
   return c.json({ ok: true });
 });
 
-account.post('/oauth/oauth-only', async (c) => {
+account.post('/oauth/oauth-only', webOnly, async (c) => {
   const user = currentUser(c);
   const { enabled } = await body(c, oauthOnlySchema);
   await setUserOAuthOnly(c.env.DB, user.id, enabled);

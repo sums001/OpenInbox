@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { oauthSignInLabel } from '../../../shared/oauth';
+import { oauthSignInLabel, sanitizeRelativePath } from '../../../shared/oauth';
 import { get, post, errorText } from '../../lib/api';
 import { listDate } from '../../lib/format';
 import { useRefreshSession, useSession } from '../../lib/session';
@@ -48,8 +48,7 @@ export function LoginPage() {
     setParams(next, { replace: true });
   }, [params, setParams]);
 
-  const nextParam = params.get('next');
-  const nextPath = nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/';
+  const nextPath = sanitizeRelativePath(params.get('next'), '/');
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

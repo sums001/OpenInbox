@@ -48,7 +48,8 @@ CREATE INDEX oauth_invites_expiry ON oauth_invites (expires_at);
 CREATE TABLE oauth_states (
   state TEXT PRIMARY KEY,
   provider_id INTEGER NOT NULL REFERENCES oauth_providers (id) ON DELETE CASCADE,
-  user_id INTEGER REFERENCES users (id) ON DELETE CASCADE, -- non-null when linking or accepting an invite
+  user_id INTEGER REFERENCES users (id) ON DELETE CASCADE, -- non-null when linking, re-authenticating, or accepting an invite
+  session_id TEXT REFERENCES sessions (id) ON DELETE CASCADE, -- non-null when linking or re-authenticating an active session
   invite_id INTEGER REFERENCES oauth_invites (id) ON DELETE CASCADE,
   intent TEXT NOT NULL CHECK (intent IN ('login', 'link', 'invite', 'reauth')),
   code_verifier TEXT NOT NULL,
