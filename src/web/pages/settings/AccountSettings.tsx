@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { renderSVG } from 'uqr';
-import { Bell, Inbox, KeyRound, Laptop, LayoutGrid, Monitor, Moon, Shield, Smartphone, Sun, Trash } from 'lucide-react';
+import { browserSupportsWebAuthn, startRegistration, type PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser';
+import { Bell, Fingerprint, Inbox, KeyRound, Laptop, LayoutGrid, Monitor, Moon, Plus, Shield, Smartphone, Sun, Trash } from 'lucide-react';
 import { del, get, patch, post, errorText } from '../../lib/api';
-import { timeAgo } from '../../lib/format';
+import { listDate, timeAgo } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
 import { useRefreshSession, useUser } from '../../lib/session';
 import { useTheme } from '../../lib/theme';
+import type { PasskeyInfo } from '../../lib/types';
 import { storageGet, storageSet } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { Field, Input, PasswordInput, SegmentedControl, Switch } from '../../components/ui/form';
 import { Alert, Badge, Card, CardHeader, CopyButton, PageHeader } from '../../components/ui/misc';
-import { Dialog, useToast } from '../../components/ui/overlay';
+import { ConfirmDialog, Dialog, useToast } from '../../components/ui/overlay';
 import { PasswordStrength } from '../../components/PasswordStrength';
 import {
   getCurrentPushSubscription,
@@ -47,9 +49,10 @@ export function AppearanceSettings() {
 export function SecuritySettings() {
   return (
     <div className="space-y-6">
-      <PageHeader title="Security" description="Your password and two-factor authentication." />
+      <PageHeader title="Security" description="Your password, two-factor authentication, and passkeys." />
       <Password />
       <TwoFactor />
+      <Passkeys />
     </div>
   );
 }
@@ -431,6 +434,199 @@ function TwoFactor() {
           <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
         </Field>
       </Dialog>
+    </Card>
+  );
+}
+
+function defaultPasskeyName(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac';
+  if (/Windows/i.test(ua)) return 'Windows';
+  if (/Android/i.test(ua)) return 'Android';
+  return 'Passkey';
+}
+
+function Passkeys() {
+  const user = useUser();
+  const refresh = useRefreshSession();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['passkeys'], queryFn: () => get<PasskeyInfo[]>('/account/passkeys') });
+  const [supported] = useState(() => browserSupportsWebAuthn());
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [addError, setAddError] = useState('');
+  const [busyAdd, setBusyAdd] = useState(false);
+  const [removing, setRemoving] = useState<PasskeyInfo | null>(null);
+  const { run, busy } = useAction();
+
+  const passkeys = q.data ?? [];
+  const hasPasskeys = passkeys.length > 0;
+  const passkeyOnly = !!user?.passkeyOnly;
+  const isLastLocked = passkeyOnly && passkeys.length <= 1;
+
+  const openAdd = () => {
+    setName(defaultPasskeyName());
+    setAddError('');
+    setAdding(true);
+  };
+
+  const submitAdd = async () => {
+    setBusyAdd(true);
+    setAddError('');
+    try {
+      const { challengeId, options } = await post<{
+        challengeId: string;
+        options: PublicKeyCredentialCreationOptionsJSON;
+      }>('/account/passkeys/register/options');
+      const credential = await startRegistration({ optionsJSON: options });
+      await post('/account/passkeys/register/verify', {
+        challengeId,
+        name: name.trim() || 'Passkey',
+        credential,
+      });
+      setAdding(false);
+      await q.refetch();
+      toast.success('Passkey added');
+    } catch (e) {
+      if (e instanceof Error && e.name === 'NotAllowedError') {
+        setAddError('Passkey registration was cancelled or timed out.');
+      } else {
+        setAddError(errorText(e));
+      }
+    } finally {
+      setBusyAdd(false);
+    }
+  };
+
+  const handleTogglePasskeyOnly = (enabled: boolean) => {
+    run(
+      'toggle-passkey-only',
+      () => post('/account/passkeys/passkey-only', { enabled }).then(refresh),
+      enabled ? 'Passkey-only login enabled' : 'Passkey-only login disabled',
+    );
+  };
+
+  const confirmRemove = () => {
+    if (!removing) return;
+    run(
+      'rm-passkey',
+      () =>
+        del(`/account/passkeys/${removing.id}`).then(async () => {
+          setRemoving(null);
+          await q.refetch();
+          await refresh();
+        }),
+      'Passkey removed',
+    );
+  };
+
+  return (
+    <Card>
+      <CardHeader
+        icon={<Fingerprint className="h-5 w-5" />}
+        title="Passkeys"
+        description="Sign in with Touch ID, Face ID, Windows Hello, or a security key."
+        action={
+          <Button variant="primary" size="sm" icon={<Plus className="h-4 w-4" />} disabled={!supported} onClick={openAdd}>
+            Add Passkey
+          </Button>
+        }
+      />
+      {!supported && (
+        <div className="p-5">
+          <Alert tone="warning">This browser does not support passkeys (WebAuthn).</Alert>
+        </div>
+      )}
+      {passkeys.length > 0 ? (
+        <div className="divide-y divide-border">
+          {passkeys.map((p) => (
+            <div key={p.id} className="flex items-center gap-3 px-5 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-medium text-fg">{p.name}</div>
+                <div className="text-xs text-muted">
+                  Added {listDate(p.createdAt)} · {p.lastUsedAt ? `last used ${timeAgo(p.lastUsedAt)}` : 'never used'}
+                </div>
+              </div>
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={<Trash className="h-3.5 w-3.5" />}
+                disabled={isLastLocked}
+                title={isLastLocked ? 'Turn off passkey-only login before removing your last passkey.' : undefined}
+                onClick={() => setRemoving(p)}
+              >
+                Remove
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        supported && <div className="px-5 py-4 text-sm text-muted">No passkeys registered yet.</div>
+      )}
+      <div className="flex items-center justify-between gap-4 border-t border-border px-5 py-4">
+        <div>
+          <div className="text-sm font-medium">Passkey-only login</div>
+          <div className="text-xs text-muted">
+            {!hasPasskeys
+              ? 'Add at least one passkey to enable passkey-only login.'
+              : isLastLocked
+                ? 'Password login is disabled. Turn this off before removing your last passkey.'
+                : 'Require a passkey to sign in and reject password login attempts.'}
+          </div>
+        </div>
+        <Switch
+          checked={passkeyOnly}
+          disabled={!hasPasskeys || busy === 'toggle-passkey-only'}
+          onChange={handleTogglePasskeyOnly}
+          label="Passkey-only login"
+        />
+      </div>
+
+      <Dialog
+        open={adding}
+        onClose={() => !busyAdd && setAdding(false)}
+        title="Add a passkey"
+        description="Give this passkey a name so you can recognize it later."
+        size="sm"
+        footer={
+          <>
+            <Button disabled={busyAdd} onClick={() => setAdding(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={busyAdd} onClick={submitAdd}>
+              Continue
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          {addError && <Alert tone="danger">{addError}</Alert>}
+          <Field label="Passkey name" id="passkey-name">
+            <Input
+              id="passkey-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={60}
+              placeholder="e.g. MacBook Pro"
+              autoFocus
+            />
+          </Field>
+        </div>
+      </Dialog>
+
+      <ConfirmDialog
+        open={!!removing}
+        onClose={() => setRemoving(null)}
+        onConfirm={confirmRemove}
+        title={`Remove "${removing?.name ?? ''}"?`}
+        confirmLabel="Remove"
+        danger
+        loading={busy === 'rm-passkey'}
+      >
+        You will no longer be able to sign in with this passkey.
+      </ConfirmDialog>
     </Card>
   );
 }

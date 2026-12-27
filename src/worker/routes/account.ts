@@ -2,7 +2,8 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { body } from '../lib/validate';
-import { apiKeySchema, deviceUpdateSchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
+import { apiKeySchema, deviceUpdateSchema, pairDecisionSchema, passkeyOnlySchema, passkeyRegisterVerifySchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
+import { beginPasskeyRegistration, deletePasskey, finishPasskeyRegistration, listPasskeys, setPasskeyOnly } from '../services/passkeys';
 import { createPairing, decidePairing, listDevices, pairingStatus, removeDeviceAdmin } from '../services/devices';
 import { intParam } from '../lib/validate';
 import { all, first, run } from '../db/db';
@@ -76,6 +77,40 @@ account.post('/2fa/disable', async (c) => {
   await run(c.env.DB, 'UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL WHERE id = ?', user.id);
   await audit(c.env.DB, { userId: user.id, action: 'account.2fa_disabled', ip: clientIp(c) });
   return c.json({ ok: true });
+});
+
+account.get('/passkeys', async (c) => {
+  const user = currentUser(c);
+  return c.json(await listPasskeys(c.env.DB, user.id));
+});
+
+account.post('/passkeys/register/options', async (c) => {
+  const user = currentUser(c);
+  const rpName = c.get('settings').instanceName || 'OpenInbox';
+  return c.json(await beginPasskeyRegistration(c.env.DB, user, rpName, c.req.url));
+});
+
+account.post('/passkeys/register/verify', async (c) => {
+  const user = currentUser(c);
+  const input = await body(c, passkeyRegisterVerifySchema);
+  const passkey = await finishPasskeyRegistration(c.env.DB, user, input.challengeId, input.name, input.credential);
+  await audit(c.env.DB, { userId: user.id, action: 'account.passkey_added', target: passkey.name, ip: clientIp(c) });
+  return c.json(passkey);
+});
+
+account.delete('/passkeys/:id', async (c) => {
+  const user = currentUser(c);
+  const name = await deletePasskey(c.env.DB, user.id, intParam(c, 'id'));
+  await audit(c.env.DB, { userId: user.id, action: 'account.passkey_removed', target: name, ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
+account.post('/passkeys/passkey-only', async (c) => {
+  const user = currentUser(c);
+  const { enabled } = await body(c, passkeyOnlySchema);
+  await setPasskeyOnly(c.env.DB, user.id, enabled);
+  await audit(c.env.DB, { userId: user.id, action: enabled ? 'account.passkey_only_enabled' : 'account.passkey_only_disabled', ip: clientIp(c) });
+  return c.json({ ok: true, passkeyOnly: enabled });
 });
 
 account.get('/sessions', async (c) => {

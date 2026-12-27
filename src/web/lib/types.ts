@@ -24,7 +24,16 @@ export interface SessionUser {
   role: Role;
   mustChangePassword: boolean;
   totpEnabled: boolean;
+  passkeyOnly: boolean;
   preferences: Record<string, unknown>;
+}
+
+export interface PasskeyInfo {
+  id: number;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  transports: string[];
 }
 
 export interface Label {
