@@ -1,14 +1,39 @@
 import { useEffect, useState } from 'react';
+import { ACCENT_CSS_VARS, accentCssVariables, DEFAULT_ACCENT_COLOR, deriveAccentPalette, normalizeAccentColor } from '../../shared/theme';
 import { storageGet, storageSet } from './utils';
 
 export type Theme = 'light' | 'dark' | 'system';
 
 const media = () => window.matchMedia('(prefers-color-scheme: dark)');
+let currentAccent = '';
+
+function syncAccentStyles(): void {
+  const root = document.documentElement;
+  const dark = root.classList.contains('dark');
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (!currentAccent) {
+    for (const key of ACCENT_CSS_VARS) root.style.removeProperty(key);
+    meta?.setAttribute('content', dark ? '#0d0d11' : DEFAULT_ACCENT_COLOR);
+    return;
+  }
+  const palette = deriveAccentPalette(currentAccent);
+  const shades = dark ? palette.dark : palette.light;
+  for (const [key, value] of Object.entries(accentCssVariables(shades))) {
+    root.style.setProperty(key, value);
+  }
+  meta?.setAttribute('content', dark ? '#0d0d11' : shades.primary);
+}
+
+export function applyAccentColor(accent: string | null | undefined): void {
+  currentAccent = normalizeAccentColor(accent) ?? '';
+  storageSet('oi.accent', currentAccent);
+  syncAccentStyles();
+}
 
 export function applyTheme(theme: Theme): void {
   const dark = theme === 'dark' || (theme === 'system' && media().matches);
   document.documentElement.classList.toggle('dark', dark);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0d0d11' : '#4f46e5');
+  syncAccentStyles();
 }
 
 export function useTheme(): [Theme, (t: Theme) => void] {
@@ -39,5 +64,6 @@ export function useIsDark(): boolean {
 
 // Applied before React renders, to avoid a flash of the wrong theme.
 export function initTheme(): void {
+  currentAccent = normalizeAccentColor(storageGet<string>('oi.accent', '')) ?? '';
   applyTheme(storageGet<Theme>('oi.theme', 'system'));
 }

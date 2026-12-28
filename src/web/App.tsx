@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import { useSession } from './lib/session';
 import { syncPushSubscription } from './lib/push';
+import { applyAccentColor } from './lib/theme';
 import { errorText } from './lib/api';
 import { PageSpinner } from './components/ui/misc';
 import { Button } from './components/ui/button';
@@ -37,6 +38,10 @@ export function App() {
       link.href = '/favicon.svg';
     }
   }, [session?.faviconUrl]);
+
+  useEffect(() => {
+    if (session) applyAccentColor(session.accentColor);
+  }, [session, session?.accentColor]);
 
   if (isLoading) return <PageSpinner />;
   if (!session) {
