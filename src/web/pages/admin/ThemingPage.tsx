@@ -196,7 +196,7 @@ function AccentColorCard() {
         }
       />
       <div className="flex flex-col gap-5 px-5 pt-4.5 pb-5">
-        <div className="grid gap-5 md:grid-cols-[auto_1fr] md:items-start">
+        <div className="grid gap-5 sm:grid-cols-[16rem_1fr] sm:items-start">
           <Field label="Custom color" error={hexError} hint={!hexError ? (accent ? 'Custom shade applied in both light and dark modes.' : 'Using the built-in OpenInbox indigo.') : undefined}>
             <div className="flex items-center gap-2.5">
               <label
@@ -221,7 +221,7 @@ function AccentColorCard() {
                 onChange={(e) => onHexChange(e.target.value)}
                 placeholder={DEFAULT_ACCENT_COLOR}
                 maxLength={7}
-                className="w-32 font-mono"
+                className="flex-1 font-mono"
               />
             </div>
           </Field>
