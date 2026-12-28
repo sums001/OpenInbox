@@ -85,7 +85,7 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 **Teams**
 - Unlimited users, with personal and shared inboxes.
 - Aliases, `you+tag@` addressing and catch-all.
-- Mailing lists like `all@` or `team@`: each post reaches every member, whether an OpenInbox inbox or an outside address, up to 50 per list. Choose per list who may post (members, your domains, or anyone); posts must pass SPF/DMARC.
+- Mailing lists like `all@` or `team@`: each post reaches every member, whether an OpenInbox inbox or an outside address, up to 50 per list. Choose per list who may post (members, your domains, or anyone); posts must pass SPF/DMARC. Copies to outside addresses carry only an `X-OpenInbox-List` header, not `List-Id`, so mail filters there should match on that.
 
 **Admin**
 - Dashboard with traffic, free-tier usage and delivery and audit logs.
