@@ -1,6 +1,7 @@
 // Request validation shared by the Worker (enforced) and the web app (form hints).
 import { z } from 'zod';
 import { API_SCOPES, LABEL_COLORS, PROVIDER_TYPES } from './constants';
+import { ACCENT_HEX_RE } from './theme';
 
 export const address = z.object({ name: z.string().max(200).default(''), address: z.string().trim().min(3).max(254) });
 const id = z.coerce.number().int().positive();
@@ -142,10 +143,18 @@ const brandingUrl = z
   .nullable()
   .optional();
 
+const accentColor = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || ACCENT_HEX_RE.test(v), { message: 'Use a hex color like #4f46e5, or leave empty for the default.' })
+  .transform((v) => v.toLowerCase())
+  .optional();
+
 export const settingsSchema = z.object({
   instanceName: z.string().trim().min(1).max(60).optional(),
   logoUrl: brandingUrl,
   faviconUrl: brandingUrl,
+  accentColor,
   maxInboundMb: z.number().int().min(1).max(25).optional(),
   trashRetentionDays: z.number().int().min(1).max(3650).optional(),
   spamRetentionDays: z.number().int().min(1).max(3650).optional(),

@@ -628,6 +628,7 @@ admin.get('/settings', async (c) => {
     instanceName: s.instanceName,
     logoUrl: s.logoUrl,
     faviconUrl: s.faviconUrl,
+    accentColor: s.accentColor,
     maxInboundMb: s.maxInboundMb,
     trashRetentionDays: s.trashRetentionDays,
     spamRetentionDays: s.spamRetentionDays,
