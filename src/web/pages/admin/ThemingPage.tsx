@@ -44,15 +44,19 @@ function BrandingCard() {
   const { run, busy } = useAction();
   const invalidate = useInvalidate();
 
+  const dataInstanceName = q.data?.instanceName;
+  const dataLogoUrl = q.data?.logoUrl;
+  const dataFaviconUrl = q.data?.faviconUrl;
+
   useEffect(() => {
-    if (q.data) {
+    if (dataInstanceName !== undefined) {
       setS({
-        instanceName: q.data.instanceName,
-        logoUrl: q.data.logoUrl,
-        faviconUrl: q.data.faviconUrl,
+        instanceName: dataInstanceName,
+        logoUrl: dataLogoUrl ?? null,
+        faviconUrl: dataFaviconUrl ?? null,
       });
     }
-  }, [q.data?.instanceName, q.data?.logoUrl, q.data?.faviconUrl]);
+  }, [dataInstanceName, dataLogoUrl, dataFaviconUrl]);
 
   if (!s) return <PageSpinner />;
   const set = <K extends keyof BrandingFields>(k: K, v: BrandingFields[K]) => setS({ ...s, [k]: v });
@@ -128,13 +132,15 @@ function AccentColorCard() {
   const { run, busy } = useAction();
   const invalidate = useInvalidate();
 
+  const dataAccentColor = q.data?.accentColor;
+
   useEffect(() => {
-    if (q.data !== undefined) {
-      const normalized = normalizeAccentColor(q.data.accentColor) ?? '';
+    if (dataAccentColor !== undefined) {
+      const normalized = normalizeAccentColor(dataAccentColor) ?? '';
       setAccent(normalized);
       setHexInput(normalized);
     }
-  }, [q.data?.accentColor]);
+  }, [dataAccentColor]);
 
   const trimmed = hexInput.trim();
   const hexError = trimmed !== '' && !isValidAccentColor(trimmed) ? 'Use a 6-digit hex color like #4f46e5.' : undefined;
