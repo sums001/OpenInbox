@@ -26,6 +26,7 @@ import { relay } from './routes/relay';
 import { bimi } from './routes/bimi';
 import { tracking } from './routes/tracking';
 import { handleMcp } from './routes/mcp';
+import { lists } from './routes/lists';
 
 export const app = new Hono<AppBindings>().basePath('/api');
 
@@ -142,6 +143,7 @@ app.use('/account/*', async (c, next) => {
 app.route('/account', account);
 
 app.use('/admin/*', requireUser, requireAdmin);
+app.route('/admin/lists', lists);
 app.route('/admin', admin);
 
 app.use('*', requireUser);

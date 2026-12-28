@@ -1,6 +1,6 @@
 // Request validation shared by the Worker (enforced) and the web app (form hints).
 import { z } from 'zod';
-import { API_SCOPES, LABEL_COLORS, PROVIDER_TYPES } from './constants';
+import { API_SCOPES, LABEL_COLORS, LIST_MAX_MEMBERS, LIST_POST_POLICIES, PROVIDER_TYPES } from './constants';
 
 export const address = z.object({ name: z.string().max(200).default(''), address: z.string().trim().min(3).max(254) });
 const id = z.coerce.number().int().positive();
@@ -355,3 +355,22 @@ export const pushUnsubscribeSchema = z.object({
   endpoint: z.string().trim().max(1000),
 });
 
+// Mailing lists. Members: OpenInbox mailboxes by id, and outside addresses.
+const listMembers = {
+  mailboxIds: z.array(id).max(LIST_MAX_MEMBERS),
+  addresses: z.array(z.string().trim().toLowerCase().email().max(254)).max(LIST_MAX_MEMBERS),
+};
+export const listSchema = z.object({
+  localPart: z.string().trim().min(1).max(64),
+  domainId: id,
+  name: z.string().trim().max(100).default(''),
+  postPolicy: z.enum(LIST_POST_POLICIES).default('members'),
+  mailboxIds: listMembers.mailboxIds.default([]),
+  addresses: listMembers.addresses.default([]),
+});
+export const listPatchSchema = z.object({
+  name: z.string().trim().max(100).optional(),
+  postPolicy: z.enum(LIST_POST_POLICIES).optional(),
+  mailboxIds: listMembers.mailboxIds.optional(),
+  addresses: listMembers.addresses.optional(),
+});

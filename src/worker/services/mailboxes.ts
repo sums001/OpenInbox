@@ -44,7 +44,7 @@ export function validateNewAddress(localPart: string, domain: string): string {
 }
 
 export async function assertAddressFree(db: D1Database, address: string): Promise<void> {
-  const taken = await first(db, 'SELECT id FROM addresses WHERE address = ?', address);
+  const taken = await first(db, 'SELECT id FROM addresses WHERE address = ? UNION ALL SELECT id FROM lists WHERE address = ?', address, address);
   if (taken) throw conflict(`${address} is already in use.`);
 }
 

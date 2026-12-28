@@ -85,6 +85,7 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 **Teams**
 - Unlimited users, with personal and shared inboxes.
 - Aliases, `you+tag@` addressing and catch-all.
+- Mailing lists like `all@` or `team@`: each post reaches every member, whether an OpenInbox inbox or an outside address, up to 50 per list. Choose per list who may post (members, your domains, or anyone); posts must pass SPF/DMARC. Copies to outside addresses carry only an `X-OpenInbox-List` header, not `List-Id`, so mail filters there should match on that.
 
 **Admin**
 - Dashboard with traffic, free-tier usage and delivery and audit logs.
@@ -197,7 +198,7 @@ A domain whose mail goes somewhere else is left for you to add, since taking it 
 | Account | Account Settings | Read | recommended |
 | Zone | Workers Routes | Edit | optional: app on `mail.yourdomain` |
 | Zone | Analytics | Read | optional: delivery log |
-| Account | Email Routing Addresses | Edit | optional: forwarding |
+| Account | Email Routing Addresses | Edit | optional: forwarding, outside list members |
 | Account | Email Sending | Edit | optional: send through Cloudflare |
 | Account | Account Analytics | Read | optional: usage on the dashboard |
 | Account | Workers R2 Storage | Edit | optional: attachments bucket |

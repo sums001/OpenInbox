@@ -85,12 +85,12 @@ import { enforceDmarc, fetchLogo, getSenderLogo, removeSenderLogo, setSenderLogo
 import { noteRecentSenders } from '../services/sender-logos';
 import { avatarFor, HOOK_COLUMNS, imageHash, recordResult, rowToHook, sendHook, type HookRow } from '../services/notify-webhooks';
 import { deleteBlobs } from '../services/threads';
-import { forwardDestinations, forwardRules, moveForwardRule, setForwardRuleEnabled } from '../services/forwarding';
+import { addForwardDestination, forwardDestinations, forwardRules, moveForwardRule, setForwardRuleEnabled } from '../services/forwarding';
 import { Cloudflare, cfFromEnv, cfToken, DEFAULT_CF_API } from '../cloudflare/client';
 import { updateRelays } from '../services/relay';
 import { addNewZones, rememberRemoved, skippedZones, tokenAccounts } from '../services/auto-domains';
 import { checkPermissions, listZones, verifyToken, zoneAccess } from '../cloudflare/token';
-import { createDestination, deleteDestination, disableRule, listDestinations, listRules } from '../cloudflare/email-routing';
+import { deleteDestination, disableRule, listRules } from '../cloudflare/email-routing';
 import { R2S3Store, r2KeysFromToken, type R2Config } from '../storage/r2';
 import { detectWorker } from '../cloudflare/workers';
 
@@ -898,27 +898,11 @@ admin.post('/forwarding/rules/toggle', async (c) => {
 
 admin.post('/forwarding', async (c) => {
   const settings = await settingsOf(c);
-  const cf = await requireCf(c.env, settings);
   const { email } = await body(c, destinationSchema);
   const address = email.toLowerCase();
-  let created;
-  try {
-    created = await createDestination(cf, settings.cfAccountId!, address);
-  } catch (e) {
-    const existing = (await listDestinations(cf, settings.cfAccountId!)).find((d) => d.email.toLowerCase() === address);
-    if (!existing) throw new HttpError(400, 'destination_failed', errorMessage(e));
-    created = existing;
-  }
-  await run(
-    c.env.DB,
-    'INSERT INTO forward_destinations (address, cf_id, verified_at, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (address) DO UPDATE SET cf_id = excluded.cf_id, verified_at = excluded.verified_at',
-    address,
-    created.id ?? created.tag ?? null,
-    created.verified ? Date.parse(created.verified) : null,
-    Date.now(),
-  );
+  const { verified } = await addForwardDestination(c.env, settings, address);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'forwarding.added', target: address, ip: clientIp(c) });
-  return c.json({ ok: true, verified: !!created.verified });
+  return c.json({ ok: true, verified });
 });
 
 admin.delete('/forwarding/:address', async (c) => {
