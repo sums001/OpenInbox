@@ -23,7 +23,6 @@ import {
   unsubscribeFromPush,
 } from '../../lib/push';
 import { Phones } from '../../components/Phones';
-import { JmapPasswordsListCard } from './JmapSettings';
 
 // Each section is its own page in the settings sidebar.
 export function ProfileSettings() {
@@ -61,13 +60,6 @@ export function DevicesSettings() {
       <PageHeader title="Devices" description="Phones, browsers, and JMAP apps connected to your account. Remove or revoke any you don't recognize." />
       <Phones />
       <Sessions />
-      <JmapPasswordsListCard
-        title="JMAP apps"
-        description="App passwords connected via JMAP. Revoking one stops that app from syncing right away."
-        showCreate={false}
-        actionLabel="Revoke"
-        hideWhenEmptyAndDisabled
-      />
     </div>
   );
 }
@@ -445,6 +437,10 @@ function TwoFactor() {
 
 function Sessions() {
   const q = useQuery({ queryKey: ['sessions'], queryFn: () => get<{ id: string; ip: string | null; userAgent: string | null; createdAt: number; lastSeenAt: number; current: boolean }[]>('/account/sessions') });
+  const jmap = useQuery({
+    queryKey: ['jmap-passwords'],
+    queryFn: () => get<{ id: number; name: string; prefix: string; expiresAt: number | null; createdAt: number; lastUsedAt: number | null; lastUsedIp: string | null }[]>('/account/jmap-passwords'),
+  });
   const { run } = useAction();
   const describe = (ua: string | null) => {
     if (!ua) return 'Unknown device';
@@ -484,6 +480,32 @@ function Sessions() {
             )}
           </div>
         ))}
+        {jmap.data?.map((p) => {
+          const expired = p.expiresAt !== null && p.expiresAt <= Date.now();
+          return (
+            <div key={`jmap-${p.id}`} className="flex items-center gap-3 px-5 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                  <span>{p.name}</span>
+                  <Badge>JMAP</Badge>
+                  <span className="font-mono text-xs text-muted">{p.prefix}…</span>
+                  {expired && <Badge tone="danger">Expired</Badge>}
+                </div>
+                <div className="text-xs text-muted">
+                  {p.lastUsedAt ? `${p.lastUsedIp ?? 'unknown IP'} · active ${timeAgo(p.lastUsedAt)}` : 'not used yet'} · created {timeAgo(p.createdAt)}
+                </div>
+              </div>
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={<Trash className="h-3.5 w-3.5" />}
+                onClick={() => run(`jmap-${p.id}`, () => del(`/account/jmap-passwords/${p.id}`).then(() => jmap.refetch()), 'App password revoked')}
+              >
+                Revoke
+              </Button>
+            </div>
+          );
+        })}
       </div>
     </Card>
   );
