@@ -1,6 +1,6 @@
 import type { Env } from './env';
 import type { AppSettings } from './db/settings';
-import type { ApiScope, Role } from '../shared/constants';
+import type { ApiScope, JmapMode, Role } from '../shared/constants';
 
 export interface SessionUser {
   id: number;
@@ -27,6 +27,16 @@ export interface ApiKeyInfo {
   mailboxIds: number[] | null;
 }
 
+// The app password behind an /api/jmap request (auth/jmap.ts).
+export interface JmapKeyInfo {
+  id: number;
+  name: string;
+  scopes: ApiScope[];
+  mailboxIds: number[] | null;
+  mode: JmapMode;
+  loginAddress: string | null;
+}
+
 export type AppBindings = {
   Bindings: Env;
   Variables: {
@@ -34,5 +44,6 @@ export type AppBindings = {
     user: SessionUser | null;
     session: SessionInfo | null;
     apiKey: ApiKeyInfo | null;
+    jmapKey?: JmapKeyInfo | null;
   };
 };

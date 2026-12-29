@@ -31,6 +31,8 @@ export async function r2KeysFromToken(cf: Cloudflare, token: string, accountId: 
   return { accessKeyId: id, secretAccessKey: await sha256Hex(token) };
 }
 
+const R2_TIMEOUT_MS = 15_000;
+
 export class R2S3Store implements BlobStore {
   readonly kind = 'r2' as const;
   readonly maxBytes = Number.POSITIVE_INFINITY;
@@ -57,14 +59,28 @@ export class R2S3Store implements BlobStore {
       method: 'PUT',
       body: data,
       headers: { 'Content-Type': contentType, 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' },
+      signal: AbortSignal.timeout(R2_TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`R2 upload failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    if (!res.ok) {
+      const msg = (await res.text().catch(() => '')).slice(0, 200);
+      throw new Error(`R2 upload failed (${res.status}): ${msg}`);
+    }
+    await res.body?.cancel().catch(() => undefined);
   }
 
   async get(key: string): Promise<Uint8Array | null> {
-    const res = await this.client.fetch(this.url(key), { headers: { 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' } });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`R2 read failed (${res.status})`);
+    const res = await this.client.fetch(this.url(key), {
+      headers: { 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' },
+      signal: AbortSignal.timeout(R2_TIMEOUT_MS),
+    });
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`R2 read failed (${res.status})`);
+    }
     return new Uint8Array(await res.arrayBuffer());
   }
 
@@ -72,15 +88,48 @@ export class R2S3Store implements BlobStore {
     if (length <= 0) return new Uint8Array(0);
     const res = await this.client.fetch(this.url(key), {
       headers: { Range: `bytes=${offset}-${offset + length - 1}`, 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' },
+      signal: AbortSignal.timeout(R2_TIMEOUT_MS),
     });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`R2 read failed (${res.status})`);
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`R2 read failed (${res.status})`);
+    }
     return new Uint8Array(await res.arrayBuffer());
+  }
+
+  async getStream(key: string, range?: { offset: number; length: number }): Promise<ReadableStream<Uint8Array> | null> {
+    const headers: Record<string, string> = { 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' };
+    if (range) {
+      if (range.length <= 0) return new ReadableStream({ start(ctrl) { ctrl.close(); } });
+      headers.Range = `bytes=${range.offset}-${range.offset + range.length - 1}`;
+    }
+    const res = await this.client.fetch(this.url(key), {
+      headers,
+      signal: AbortSignal.timeout(R2_TIMEOUT_MS),
+    });
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`R2 read failed (${res.status})`);
+    }
+    return res.body;
   }
 
   async delete(keys: string[]): Promise<void> {
     for (const key of keys) {
-      const res = await this.client.fetch(this.url(key), { method: 'DELETE', headers: { 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' } });
+      const res = await this.client.fetch(this.url(key), {
+        method: 'DELETE',
+        headers: { 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' },
+        signal: AbortSignal.timeout(R2_TIMEOUT_MS),
+      });
+      await res.body?.cancel().catch(() => undefined);
       if (!res.ok && res.status !== 404) throw new Error(`R2 delete failed (${res.status})`);
     }
   }

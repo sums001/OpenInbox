@@ -62,6 +62,8 @@ export default function SettingsPage() {
             ))}
             {/* Older links. */}
             <Route path="account" element={<Navigate to="/settings/profile" replace />} />
+            <Route path="jmap" element={<Navigate to="/settings/devices" replace />} />
+            <Route path="app-passwords" element={<Navigate to="/settings/devices" replace />} />
             <Route path="mailboxes/*" element={<Navigate to="/settings/signature" replace />} />
             <Route path="*" element={<Navigate to="/settings/profile" replace />} />
           </Routes>

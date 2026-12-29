@@ -232,7 +232,7 @@ export async function deleteDraft(env: Env, user: SessionUser, id: number): Prom
   if (!m || m.status !== 'draft') throw notFound('Draft not found.');
   const access = await first(db, 'SELECT 1 FROM mailbox_members WHERE mailbox_id = ? AND user_id = ?', m.mailbox_id, user.id);
   if (!access) throw notFound('Draft not found.');
-  const uploads = await all<{ upload_key: string }>(db, "SELECT upload_key FROM attachments WHERE message_id = ? AND upload_key LIKE 'uploads/%'", id);
+  const uploads = await all<{ upload_key: string }>(db, "SELECT upload_key FROM attachments WHERE message_id = ? AND (upload_key LIKE 'uploads/%' OR upload_key LIKE 'd1uploads/%')", id);
   await db.batch([
     db.prepare('DELETE FROM messages WHERE id = ?').bind(id),
     db.prepare('UPDATE threads SET draft_count = MAX(draft_count - 1, 0), updated_at = ? WHERE id = ?').bind(Date.now(), m.thread_id),
@@ -241,8 +241,16 @@ export async function deleteDraft(env: Env, user: SessionUser, id: number): Prom
   ]);
   if (uploads.length) {
     const settings = await loadSettings(db);
-    const r2 = await storeFor(env, settings, 'r2');
-    await r2?.delete(uploads.map((u) => u.upload_key)).catch(() => undefined);
+    const r2Keys = uploads.filter((u) => u.upload_key.startsWith('uploads/')).map((u) => u.upload_key);
+    const d1Keys = uploads.filter((u) => u.upload_key.startsWith('d1uploads/')).map((u) => u.upload_key);
+    if (r2Keys.length) {
+      const r2 = await storeFor(env, settings, 'r2');
+      await r2?.delete(r2Keys).catch(() => undefined);
+    }
+    if (d1Keys.length) {
+      const d1 = await storeFor(env, settings, 'd1');
+      await d1?.delete(d1Keys).catch(() => undefined);
+    }
   }
 }
 
@@ -323,6 +331,8 @@ async function loadAttachments(env: Env, settings: AppSettings, messageId: numbe
     let content: Uint8Array | null = null;
     if (r.upload_key?.startsWith('uploads/')) {
       content = (await (await storeFor(env, settings, 'r2'))?.get(r.upload_key)) ?? null;
+    } else if (r.upload_key?.startsWith('d1uploads/')) {
+      content = (await (await storeFor(env, settings, 'd1'))?.get(r.upload_key)) ?? null;
     } else if (r.upload_key?.startsWith('att:')) {
       content = await attachmentBytes(env, settings, Number(r.upload_key.slice(4)));
     } else if (r.raw_key && r.raw_store && r.byte_offset !== null && r.byte_length !== null) {
@@ -343,6 +353,7 @@ export async function attachmentBytes(env: Env, settings: AppSettings, attachmen
   );
   if (!a || !a.stored) return null;
   if (a.upload_key?.startsWith('uploads/')) return (await (await storeFor(env, settings, 'r2'))?.get(a.upload_key)) ?? null;
+  if (a.upload_key?.startsWith('d1uploads/')) return (await (await storeFor(env, settings, 'd1'))?.get(a.upload_key)) ?? null;
   if (a.upload_key?.startsWith('att:')) return attachmentBytes(env, settings, Number(a.upload_key.slice(4)));
   if (!a.raw_key || !a.raw_store || a.byte_offset === null || a.byte_length === null) return null;
   const range = await (await storeFor(env, settings, a.raw_store))?.getRange(a.raw_key, a.byte_offset, a.byte_length);
@@ -536,6 +547,7 @@ async function recordSent(
   // Point attachments at the archived .eml, so downloads work like inbound mail and the uploads
   // can be deleted.
   const uploadKeys: string[] = [];
+  const d1UploadKeys: string[] = [];
   if (rawStore && attachments.length) {
     // buildMime puts inline images (with a Content-ID) first, then files; the scanner reads the
     // parts back in the same order.
@@ -551,6 +563,7 @@ async function recordSent(
       if (!s) return;
       const key = keys.find((k) => k.id === a.id)?.upload_key;
       if (key?.startsWith('uploads/')) uploadKeys.push(key);
+      else if (key?.startsWith('d1uploads/')) d1UploadKeys.push(key);
       stmts.push(
         db
           .prepare('UPDATE attachments SET encoding = ?, byte_offset = ?, byte_length = ?, upload_key = NULL, stored = 1 WHERE id = ?')
@@ -560,6 +573,7 @@ async function recordSent(
   }
   await db.batch(stmts);
   if (uploadKeys.length) await (await storeFor(env, settings, 'r2'))?.delete(uploadKeys).catch(() => undefined);
+  if (d1UploadKeys.length) await (await storeFor(env, settings, 'd1'))?.delete(d1UploadKeys).catch(() => undefined);
 }
 
 // Cron: sends scheduled messages that are due, retries retryable failures, and recovers

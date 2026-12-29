@@ -8,7 +8,26 @@ import { logError } from './lib/log';
 import { ensureMigrated } from './db/migrate';
 
 export default {
-  fetch: app.fetch,
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const url = new URL(request.url);
+    if (url.pathname === '/.well-known/jmap' || url.pathname === '/.well-known/jmap/') {
+      if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') {
+        return new Response(
+          JSON.stringify({ type: 'about:blank', status: 405, detail: 'Method not allowed.' }),
+          {
+            status: 405,
+            headers: {
+              'Content-Type': 'application/problem+json',
+              Allow: 'GET, HEAD, OPTIONS',
+            },
+          },
+        );
+      }
+      url.pathname = '/api/jmap/session';
+      return app.fetch(new Request(url.toString(), request), env, ctx);
+    }
+    return app.fetch(request, env, ctx);
+  },
 
   async email(message, env, ctx) {
     try {

@@ -12,7 +12,16 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // a phone connecting by QR code, which proves itself with the pairing code.
 export const csrfProtection: MiddlewareHandler<AppBindings> = async (c, next) => {
   const path = c.req.path;
-  if (SAFE_METHODS.has(c.req.method) || path.startsWith('/api/webhooks/') || path.startsWith('/api/relay/') || path.startsWith('/api/v1/') || path === '/api/devices/pair' || path.startsWith('/api/devices/pair/')) return next();
+  if (
+    SAFE_METHODS.has(c.req.method) ||
+    path.startsWith('/api/webhooks/') ||
+    path.startsWith('/api/relay/') ||
+    path.startsWith('/api/v1/') ||
+    path === '/api/jmap' ||
+    path.startsWith('/api/jmap/') ||
+    path === '/api/devices/pair' ||
+    path.startsWith('/api/devices/pair/')
+  ) return next();
   const origin = c.req.header('origin');
   const self = new URL(c.req.url).origin;
   if (origin && origin !== self) throw new HttpError(403, 'csrf', 'Cross-site request blocked.');
