@@ -291,8 +291,8 @@ function CreateAppPassword({
             label="Account layout"
             hint={
               mode === 'unified'
-                ? 'Combines all selected inboxes into one JMAP account, adds per-inbox folders under Inboxes, and exposes every sendable address as a Send As identity.'
-                : 'Exposes each selected inbox as its own JMAP account with its own folders and identities.'
+                ? 'Recommended for clients that only load one account per login. Combines all selected inboxes into one JMAP account, adds per-inbox folders under Inboxes, and exposes every sendable address as a Send As identity.'
+                : 'Includes all selected inboxes in the JMAP session so multi-account clients can import them all at once. For simpler clients that only load one account per login, Unified is recommended (or sign in once per inbox using its address as the username).'
             }
           >
             <Select value={mode} onChange={(e) => setMode(e.target.value as 'separate' | 'unified')}>
