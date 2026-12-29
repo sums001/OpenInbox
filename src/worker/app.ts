@@ -74,9 +74,15 @@ const API_CORS: Record<string, string> = {
   'Access-Control-Max-Age': '86400',
 };
 const apiCors: MiddlewareHandler<AppBindings> = async (c, next) => {
-  for (const [k, v] of Object.entries(API_CORS)) c.header(k, v);
-  if (c.req.method === 'OPTIONS') return c.body(null, 204);
+  if (c.req.method === 'OPTIONS') {
+    for (const [k, v] of Object.entries(API_CORS)) c.header(k, v);
+    return c.body(null, 204);
+  }
   await next();
+  // Clone headers so raw Response returns (errors and streaming downloads) always get CORS headers.
+  const headers = new Headers(c.res.headers);
+  for (const [k, v] of Object.entries(API_CORS)) headers.set(k, v);
+  c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers });
 };
 app.use('/v1/*', apiCors);
 app.use('/jmap', apiCors);

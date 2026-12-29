@@ -17,8 +17,39 @@ export async function newJmapPassword(): Promise<{ password: string; prefix: str
   return { password, prefix: password.slice(0, 12), hash: await sha256Hex(password) };
 }
 
+const JMAP_AUTH_FAIL_MAX = 20;
+const JMAP_AUTH_FAIL_WINDOW_MS = 60_000;
+const failedAuthByIp = new Map<string, { count: number; start: number }>();
+
+export function resetJmapAuthFailures(): void {
+  failedAuthByIp.clear();
+}
+
+function failedAuthWait(ip: string, now = Date.now()): number | null {
+  const rec = failedAuthByIp.get(ip);
+  if (!rec || now - rec.start >= JMAP_AUTH_FAIL_WINDOW_MS) return null;
+  if (rec.count >= JMAP_AUTH_FAIL_MAX) {
+    return Math.max(1, Math.ceil((rec.start + JMAP_AUTH_FAIL_WINDOW_MS - now) / 1000));
+  }
+  return null;
+}
+
+function recordFailedAuth(ip: string, now = Date.now()): void {
+  const rec = failedAuthByIp.get(ip);
+  if (!rec || now - rec.start >= JMAP_AUTH_FAIL_WINDOW_MS) {
+    if (failedAuthByIp.size >= 1000) {
+      for (const [k, v] of failedAuthByIp) {
+        if (now - v.start >= JMAP_AUTH_FAIL_WINDOW_MS) failedAuthByIp.delete(k);
+      }
+    }
+    failedAuthByIp.set(ip, { count: 1, start: now });
+    return;
+  }
+  rec.count += 1;
+}
+
 export function problemResponse(
-  c: Context,
+  _c: Context,
   status: number,
   detail: string,
   type = 'about:blank',
@@ -83,8 +114,22 @@ export const jmapAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
   if (c.get('settings').jmap !== 'on') {
     return problemResponse(c, 404, 'JMAP is disabled on this server.');
   }
+  const ip = clientIp(c);
+  const authWait = failedAuthWait(ip);
+  if (authWait !== null) {
+    return problemResponse(
+      c,
+      429,
+      'Too many failed authentication attempts. Try again shortly.',
+      'urn:ietf:params:jmap:error:limit',
+      { 'Retry-After': String(authWait) },
+    );
+  }
   const parsed = parseAuthHeader(c.req.header('authorization') ?? '');
-  if (!parsed) return unauthorized(c);
+  if (!parsed) {
+    recordFailedAuth(ip);
+    return unauthorized(c);
+  }
 
   const db = c.env.DB;
   const row = await first<JmapKeyRow>(
@@ -97,6 +142,7 @@ export const jmapAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
   );
   const now = Date.now();
   if (!row || row.status !== 'active' || (row.expires_at !== null && row.expires_at <= now)) {
+    recordFailedAuth(ip, now);
     return unauthorized(c);
   }
 
@@ -116,10 +162,14 @@ export const jmapAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
         loginEmail,
         ...(mailboxIds && mailboxIds.length ? mailboxIds : []),
       );
-      if (!addr) return unauthorized(c);
+      if (!addr) {
+        recordFailedAuth(ip, now);
+        return unauthorized(c);
+      }
       jmapLoginAddress = loginEmail;
     }
   }
+  failedAuthByIp.delete(ip);
 
   const wait = allowJmapRequest(row.user_id);
   if (wait !== null) {

@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { RAW_D1_MAX_BYTES } from '../../shared/constants';
 import { currentKey } from '../auth/api-key';
+import { problemResponse } from '../auth/jmap';
 import { currentUser } from '../auth/middleware';
 import { HttpError } from '../lib/errors';
 import { logError } from '../lib/log';
@@ -119,56 +120,35 @@ jmap.get('/session', async (c) => {
 jmap.post('/', async (c) => {
   const contentLength = Number(c.req.header('content-length') ?? 0);
   if (Number.isFinite(contentLength) && contentLength > MAX_SIZE_REQUEST) {
-    return new Response(
-      JSON.stringify({ type: 'urn:ietf:params:jmap:error:limit', status: 413, detail: 'Request body exceeds maxSizeRequest.' }),
-      { status: 413, headers: { 'Content-Type': 'application/problem+json' } },
-    );
+    return problemResponse(c, 413, 'Request body exceeds maxSizeRequest.', 'urn:ietf:params:jmap:error:limit');
   }
   const rawBytes = await readBodyWithLimit(c.req.raw, MAX_SIZE_REQUEST);
   if (rawBytes === 'too_large') {
-    return new Response(
-      JSON.stringify({ type: 'urn:ietf:params:jmap:error:limit', status: 413, detail: 'Request body exceeds maxSizeRequest.' }),
-      { status: 413, headers: { 'Content-Type': 'application/problem+json' } },
-    );
+    return problemResponse(c, 413, 'Request body exceeds maxSizeRequest.', 'urn:ietf:params:jmap:error:limit');
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(rawBytes));
   } catch {
-    return new Response(
-      JSON.stringify({ type: 'urn:ietf:params:jmap:error:notJSON', status: 400, detail: 'Request body must be valid JSON.' }),
-      { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
-    );
+    return problemResponse(c, 400, 'Request body must be valid JSON.', 'urn:ietf:params:jmap:error:notJSON');
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return new Response(
-      JSON.stringify({ type: 'urn:ietf:params:jmap:error:notRequest', status: 400, detail: 'Request body must be a JSON object.' }),
-      { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
-    );
+    return problemResponse(c, 400, 'Request body must be a JSON object.', 'urn:ietf:params:jmap:error:notRequest');
   }
   const body = parsed as JsonObject;
 
   const using = Array.isArray(body.using) ? body.using : null;
   const methodCalls = Array.isArray(body.methodCalls) ? body.methodCalls : null;
   if (!using || !methodCalls) {
-    return new Response(
-      JSON.stringify({ type: 'urn:ietf:params:jmap:error:notRequest', status: 400, detail: 'Request must include "using" and "methodCalls".' }),
-      { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
-    );
+    return problemResponse(c, 400, 'Request must include "using" and "methodCalls".', 'urn:ietf:params:jmap:error:notRequest');
   }
   for (const cap of using) {
     if (typeof cap !== 'string' || !SUPPORTED_CAPABILITIES.has(cap)) {
-      return new Response(
-        JSON.stringify({ type: 'urn:ietf:params:jmap:error:unknownCapability', status: 400, detail: `Unknown capability: ${String(cap)}` }),
-        { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
-      );
+      return problemResponse(c, 400, `Unknown capability: ${String(cap)}`, 'urn:ietf:params:jmap:error:unknownCapability');
     }
   }
-  if (methodCalls.length > 16) {
-    return new Response(
-      JSON.stringify({ type: 'urn:ietf:params:jmap:error:limit', status: 400, detail: 'At most 16 methodCalls are allowed per request.' }),
-      { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
-    );
+  if (methodCalls.length > MAX_CALLS_IN_REQUEST) {
+    return problemResponse(c, 400, `At most ${MAX_CALLS_IN_REQUEST} methodCalls are allowed per request.`, 'urn:ietf:params:jmap:error:limit');
   }
 
   const createdIds: Record<string, string> =
