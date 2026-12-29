@@ -100,6 +100,9 @@ export async function handleIdentityGet(c: Context<AppBindings>, args: JsonObjec
 
 export async function handleIdentityChanges(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
+  if (typeof args.sinceState !== 'string') {
+    throw new JmapMethodError('invalidArguments', 'sinceState must be a string.');
+  }
   if (args.sinceState === account.state) {
     return {
       accountId: account.id,
@@ -171,13 +174,25 @@ export async function handleSubmissionGet(c: Context<AppBindings>, args: JsonObj
 
   const rows: OutRow[] = [];
   if (reqIds === null) {
+    let total = 0;
+    for (const bChunk of chunkIds(boxIds, 80)) {
+      const cnt = await first<{ n: number }>(
+        c.env.DB,
+        `SELECT COUNT(*) AS n FROM messages WHERE mailbox_id IN (${placeholders(bChunk.length)}) AND direction = 'out' AND status != 'draft'`,
+        ...bChunk,
+      );
+      total += cnt?.n ?? 0;
+    }
+    if (total > MAX_OBJECTS_IN_GET) {
+      throw new JmapMethodError('requestTooLarge', `Too many submissions (${total}); pass explicit ids.`);
+    }
     for (const bChunk of chunkIds(boxIds, 80)) {
       rows.push(
         ...(await all<OutRow>(
           c.env.DB,
           `SELECT id, thread_id, mailbox_id, status, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, send_at
              FROM messages WHERE mailbox_id IN (${placeholders(bChunk.length)}) AND direction = 'out' AND status != 'draft'
-            ORDER BY sent_at DESC, id DESC LIMIT 200`,
+            ORDER BY sent_at DESC, id DESC`,
           ...bChunk,
         )),
       );
@@ -209,6 +224,9 @@ export async function handleSubmissionGet(c: Context<AppBindings>, args: JsonObj
 
 export async function handleSubmissionChanges(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
+  if (typeof args.sinceState !== 'string') {
+    throw new JmapMethodError('invalidArguments', 'sinceState must be a string.');
+  }
   if (args.sinceState === account.state) {
     return {
       accountId: account.id,
@@ -291,6 +309,9 @@ export async function handleSubmissionQuery(c: Context<AppBindings>, args: JsonO
 
 export async function handleSubmissionQueryChanges(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
+  if (typeof args.sinceQueryState !== 'string') {
+    throw new JmapMethodError('invalidArguments', 'sinceQueryState must be a string.');
+  }
   if (args.sinceQueryState === account.state) {
     return {
       accountId: account.id,

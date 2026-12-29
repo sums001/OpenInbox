@@ -43,11 +43,36 @@ import {
   MAX_OBJECTS_IN_SET,
   MAX_SIZE_REQUEST,
   JmapMethodError,
+  nullProtoMap,
   resolveArgs,
   SUPPORTED_CAPABILITIES,
   type Invocation,
   type JsonObject,
 } from '../jmap/types';
+
+const METHOD_CAPABILITY: Record<string, string> = {
+  'Core/echo': CAP_CORE,
+  'Mailbox/get': CAP_MAIL,
+  'Mailbox/changes': CAP_MAIL,
+  'Mailbox/query': CAP_MAIL,
+  'Mailbox/queryChanges': CAP_MAIL,
+  'Mailbox/set': CAP_MAIL,
+  'Thread/get': CAP_MAIL,
+  'Thread/changes': CAP_MAIL,
+  'Email/get': CAP_MAIL,
+  'Email/changes': CAP_MAIL,
+  'Email/query': CAP_MAIL,
+  'Email/queryChanges': CAP_MAIL,
+  'Email/set': CAP_MAIL,
+  'Email/import': CAP_MAIL,
+  'Identity/get': CAP_SUBMISSION,
+  'Identity/changes': CAP_SUBMISSION,
+  'EmailSubmission/get': CAP_SUBMISSION,
+  'EmailSubmission/changes': CAP_SUBMISSION,
+  'EmailSubmission/query': CAP_SUBMISSION,
+  'EmailSubmission/queryChanges': CAP_SUBMISSION,
+  'EmailSubmission/set': CAP_SUBMISSION,
+};
 
 export const jmap = new Hono<AppBindings>();
 
@@ -63,26 +88,37 @@ jmap.get('/session', async (c) => {
   const accountMap: Record<string, JsonObject> = {};
   for (const a of accounts) {
     const isReadOnly = !a.canModify && !a.canSend;
+    const accountCapabilities: Record<string, JsonObject> = {
+      [CAP_CORE]: {},
+      [CAP_MAIL]: {
+        maxMailboxesPerEmail: null,
+        maxMailboxDepth: a.mode === 'unified' && a.mailboxes.length > 1 ? 3 : 2,
+        maxSizeMailboxName: 60,
+        maxSizeAttachmentsPerEmail: maxUpload,
+        emailQuerySortOptions: ['receivedAt', 'sentAt', 'size', 'from', 'to', 'subject', 'hasKeyword', 'allInThreadHaveKeyword'],
+        mayCreateTopLevelMailbox: a.canModify,
+      },
+    };
+    if (a.canSend) {
+      accountCapabilities[CAP_SUBMISSION] = {
+        maxDelayedSend: 365 * 24 * 3600,
+        submissionExtensions: {},
+      };
+    }
     accountMap[a.id] = {
       name: a.name,
       isPersonal: a.isPersonal,
       isReadOnly,
-      accountCapabilities: {
-        [CAP_CORE]: {},
-        [CAP_MAIL]: {
-          maxMailboxesPerEmail: null,
-          maxMailboxDepth: a.mode === 'unified' && a.mailboxes.length > 1 ? 3 : 2,
-          maxSizeMailboxName: 60,
-          maxSizeAttachmentsPerEmail: maxUpload,
-          emailQuerySortOptions: ['receivedAt', 'sentAt', 'size', 'from', 'to', 'subject', 'hasKeyword', 'allInThreadHaveKeyword'],
-          mayCreateTopLevelMailbox: a.canModify,
-        },
-        [CAP_SUBMISSION]: {
-          maxDelayedSend: 365 * 24 * 3600,
-          submissionExtensions: {},
-        },
-      },
+      accountCapabilities,
     };
+  }
+
+  const primarySubmissionAccountId = primary?.canSend ? primary.id : accounts.find((a) => a.canSend)?.id;
+  const primaryAccounts: Record<string, string> = {};
+  if (primaryAccountId) {
+    primaryAccounts[CAP_CORE] = primaryAccountId;
+    primaryAccounts[CAP_MAIL] = primaryAccountId;
+    if (primarySubmissionAccountId) primaryAccounts[CAP_SUBMISSION] = primarySubmissionAccountId;
   }
 
   return c.json({
@@ -101,13 +137,7 @@ jmap.get('/session', async (c) => {
       [CAP_SUBMISSION]: {},
     },
     accounts: accountMap,
-    primaryAccounts: primaryAccountId
-      ? {
-          [CAP_CORE]: primaryAccountId,
-          [CAP_MAIL]: primaryAccountId,
-          [CAP_SUBMISSION]: primaryAccountId,
-        }
-      : {},
+    primaryAccounts,
     username: key.jmapLoginAddress ?? primary?.name ?? user.email,
     apiUrl: `${origin}/api/jmap`,
     downloadUrl: `${origin}/api/jmap/download/{accountId}/{blobId}/{name}?type={type}`,
@@ -151,10 +181,11 @@ jmap.post('/', async (c) => {
     return problemResponse(c, 400, `At most ${MAX_CALLS_IN_REQUEST} methodCalls are allowed per request.`, 'urn:ietf:params:jmap:error:limit');
   }
 
-  const createdIds: Record<string, string> =
+  const usingSet = new Set(using as string[]);
+  const createdIds =
     body.createdIds && typeof body.createdIds === 'object' && !Array.isArray(body.createdIds)
-      ? { ...(body.createdIds as Record<string, string>) }
-      : {};
+      ? nullProtoMap(body.createdIds as Record<string, string>)
+      : nullProtoMap<string>();
   const methodResponses: Invocation[] = [];
 
   for (const rawCall of methodCalls) {
@@ -163,8 +194,17 @@ jmap.post('/', async (c) => {
       continue;
     }
     const [method, rawArgs, callId] = rawCall as Invocation;
+    if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+      methodResponses.push(['error', { type: 'invalidArguments', description: 'Method arguments must be a JSON object.' }, callId]);
+      continue;
+    }
+    const requiredCap = Object.hasOwn(METHOD_CAPABILITY, method) ? METHOD_CAPABILITY[method] : null;
+    if (!requiredCap || !usingSet.has(requiredCap)) {
+      methodResponses.push(['error', { type: 'unknownMethod', description: `Unknown method: ${method}` }, callId]);
+      continue;
+    }
     try {
-      const args = resolveArgs(rawArgs && typeof rawArgs === 'object' ? rawArgs : {}, methodResponses);
+      const args = resolveArgs(rawArgs, methodResponses);
       switch (method) {
         case 'Core/echo':
           methodResponses.push([method, args, callId]);

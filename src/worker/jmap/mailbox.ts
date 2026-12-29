@@ -317,6 +317,9 @@ export async function handleMailboxGet(c: Context<AppBindings>, args: JsonObject
 
 export async function handleMailboxChanges(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
+  if (typeof args.sinceState !== 'string') {
+    throw new JmapMethodError('invalidArguments', 'sinceState must be a string.');
+  }
   if (args.sinceState === account.state) {
     return {
       accountId: account.id,
@@ -391,6 +394,9 @@ export async function handleMailboxQuery(c: Context<AppBindings>, args: JsonObje
 
 export async function handleMailboxQueryChanges(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
+  if (typeof args.sinceQueryState !== 'string') {
+    throw new JmapMethodError('invalidArguments', 'sinceQueryState must be a string.');
+  }
   if (args.sinceQueryState === account.state) {
     return {
       accountId: account.id,

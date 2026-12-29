@@ -54,6 +54,9 @@ export async function handleThreadGet(c: Context<AppBindings>, args: JsonObject)
 
 export async function handleThreadChanges(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
+  if (typeof args.sinceState !== 'string') {
+    throw new JmapMethodError('invalidArguments', 'sinceState must be a string.');
+  }
   if (args.sinceState === account.state) {
     return {
       accountId: account.id,

@@ -133,6 +133,42 @@ function parseHeaderProp(prop: string): { name: string; form: string; all: boole
   return { name, form, all: allValues };
 }
 
+function splitAddressHeader(header: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+    } else if (ch === '\\' && inQuotes) {
+      cur += ch;
+      escaped = true;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+      cur += ch;
+    } else if (ch === ',' && !inQuotes) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function unquoteDisplayName(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1') || null;
+  }
+  return trimmed;
+}
+
 function formatHeaderValue(value: string, form: string): unknown {
   if (form === 'asText') return value.trim();
   if (form === 'asDate') {
@@ -146,15 +182,11 @@ function formatHeaderValue(value: string, form: string): unknown {
     return trimmed ? trimmed.split(/\s+/) : null;
   }
   if (form === 'asAddresses') {
-    return value
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const m = /^(.*?)<([^>]+)>$/.exec(part);
-        if (m) return { name: m[1].trim().replace(/^"|"$/g, '') || null, email: m[2].trim() };
-        return { name: null, email: part };
-      });
+    return splitAddressHeader(value).map((part) => {
+      const m = /^(.*?)<([^>]+)>$/.exec(part);
+      if (m) return { name: unquoteDisplayName(m[1]), email: m[2].trim() };
+      return { name: null, email: part };
+    });
   }
   if (form === 'asURLs') {
     const urls = value.match(/<[^>]+>/g);
@@ -197,13 +229,25 @@ export async function handleEmailGet(c: Context<AppBindings>, args: JsonObject):
 
   const rows: MsgRow[] = [];
   if (reqIds === null) {
+    let total = 0;
+    for (const bChunk of chunkIds(boxIds, 80)) {
+      const cnt = await first<{ n: number }>(
+        c.env.DB,
+        `SELECT COUNT(*) AS n FROM messages WHERE mailbox_id IN (${placeholders(bChunk.length)})`,
+        ...bChunk,
+      );
+      total += cnt?.n ?? 0;
+    }
+    if (total > MAX_OBJECTS_IN_GET) {
+      throw new JmapMethodError('requestTooLarge', `Too many emails (${total}); pass explicit ids.`);
+    }
     for (const bChunk of chunkIds(boxIds, 80)) {
       rows.push(
         ...(await all<MsgRow>(
           c.env.DB,
           `SELECT ${selectCols} FROM messages m JOIN threads t ON t.id = m.thread_id
             WHERE m.mailbox_id IN (${placeholders(bChunk.length)})
-            ORDER BY m.created_at DESC, m.id DESC LIMIT 200`,
+            ORDER BY m.created_at DESC, m.id DESC`,
           ...bChunk,
         )),
       );
@@ -342,12 +386,12 @@ export async function handleEmailGet(c: Context<AppBindings>, args: JsonObject):
       const contentNode: JsonObject =
         bodyParts.length === 1
           ? bodyParts[0]
-          : { partId: 'alt', type: 'multipart/alternative', subParts: bodyParts };
-      bodyStructure = { partId: 'root', type: 'multipart/mixed', subParts: [contentNode, ...attachmentParts] };
+          : { partId: null, blobId: null, type: 'multipart/alternative', subParts: bodyParts };
+      bodyStructure = { partId: null, blobId: null, type: 'multipart/mixed', subParts: [contentNode, ...attachmentParts] };
     } else if (bodyParts.length === 1) {
       bodyStructure = bodyParts[0];
     } else {
-      bodyStructure = { partId: 'alt', type: 'multipart/alternative', subParts: bodyParts };
+      bodyStructure = { partId: null, blobId: null, type: 'multipart/alternative', subParts: bodyParts };
     }
 
     const bodyValues: Record<string, JsonObject> = {};
@@ -421,6 +465,9 @@ export async function handleEmailGet(c: Context<AppBindings>, args: JsonObject):
 
 export async function handleEmailChanges(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
+  if (typeof args.sinceState !== 'string') {
+    throw new JmapMethodError('invalidArguments', 'sinceState must be a string.');
+  }
   if (args.sinceState === account.state) {
     return {
       accountId: account.id,
@@ -707,8 +754,10 @@ export async function handleEmailQuery(c: Context<AppBindings>, args: JsonObject
     const idx = matchedIds.indexOf(args.anchor as string);
     if (idx === -1) throw new JmapMethodError('anchorNotFound', `Anchor "${args.anchor}" not found in query results.`);
     const offset = Math.floor(asNumber(args.anchorOffset, 0));
-    position = Math.max(0, idx + offset);
-    ids = matchedIds.slice(position, position + limit);
+    const rawPos = idx + offset;
+    const effectiveLimit = rawPos < 0 ? Math.max(0, limit + rawPos) : limit;
+    position = Math.max(0, rawPos);
+    ids = matchedIds.slice(position, position + effectiveLimit);
     if (args.calculateTotal) total = matchedIds.length;
   } else if (collapse) {
     const rows = await all<{ id: number }>(
@@ -755,6 +804,9 @@ export async function handleEmailQuery(c: Context<AppBindings>, args: JsonObject
 
 export async function handleEmailQueryChanges(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
+  if (typeof args.sinceQueryState !== 'string') {
+    throw new JmapMethodError('invalidArguments', 'sinceQueryState must be a string.');
+  }
   if (args.sinceQueryState === account.state) {
     return {
       accountId: account.id,
@@ -835,22 +887,41 @@ export async function applyEmailPatch(
   const currentMailboxIds = buildMailboxIds(row, currentLabels, multi);
   const currentKeywords = buildKeywords(row);
 
+  // Reject updates to immutable top-level properties (only mailboxIds and keywords are mutable).
+  const mutableRoots = new Set(['mailboxIds', 'keywords']);
+  for (const rawKey of Object.keys(rawPatch)) {
+    const root = rawKey.includes('/') ? rawKey.slice(0, rawKey.indexOf('/')) : rawKey;
+    if (!mutableRoots.has(root)) {
+      return {
+        error: {
+          type: 'invalidProperties',
+          properties: [root],
+          description: `Property "${root}" cannot be updated.`,
+        },
+      };
+    }
+  }
+
   // Strip draft->sent transitions when called from onSuccessUpdateEmail (sendDraft already did them).
+  // For full replacement objects, merge remaining keys onto current state so existing labels and
+  // thread folder are never wiped when replying in an Inbox thread.
   const patch: JsonObject = { ...rawPatch };
   if (ignoreDraftTransition) {
     delete patch['keywords/$draft'];
     delete patch['mailboxIds/mb:drafts'];
     delete patch['mailboxIds/mb:sent'];
-    if (patch.keywords && typeof patch.keywords === 'object') {
+    if (patch.keywords && typeof patch.keywords === 'object' && !Array.isArray(patch.keywords)) {
       const kw = { ...(patch.keywords as JsonObject) };
       delete kw.$draft;
-      patch.keywords = kw;
+      if (Object.keys(kw).length === 0) delete patch.keywords;
+      else patch.keywords = { ...currentKeywords, ...kw };
     }
-    if (patch.mailboxIds && typeof patch.mailboxIds === 'object') {
+    if (patch.mailboxIds && typeof patch.mailboxIds === 'object' && !Array.isArray(patch.mailboxIds)) {
       const mb = { ...(patch.mailboxIds as JsonObject) };
       delete mb['mb:drafts'];
       delete mb['mb:sent'];
-      patch.mailboxIds = mb;
+      if (Object.keys(mb).length === 0) delete patch.mailboxIds;
+      else patch.mailboxIds = { ...currentMailboxIds, ...mb };
     }
   }
 
@@ -880,13 +951,28 @@ export async function applyEmailPatch(
     stmts.push(db.prepare('UPDATE threads SET starred = ?, updated_at = ? WHERE id = ?').bind(nextFlagged ? 1 : 0, now, row.thread_id));
   }
 
-  // System folder change (if physical folder changed).
+  // System folder change: prefer any newly added physical folder over the prior folder so moving
+  // Trash -> Inbox via `mailboxIds/mb:inbox: true` works even if `mb:trash` is not cleared first.
+  const physicalFolders: [string, string][] = [
+    ['mb:inbox', 'inbox'],
+    ['mb:archive', 'archive'],
+    ['mb:junk', 'spam'],
+    ['mb:trash', 'trash'],
+  ];
   let nextFolder: string | null = null;
-  if (nextMailboxIds['mb:trash']) nextFolder = 'trash';
-  else if (nextMailboxIds['mb:junk']) nextFolder = 'spam';
-  else if (nextMailboxIds['mb:inbox']) nextFolder = 'inbox';
-  else if (nextMailboxIds['mb:archive']) nextFolder = 'archive';
-  else if (row.folder === 'inbox' && !nextMailboxIds['mb:inbox'] && row.status !== 'draft') nextFolder = 'archive';
+  for (const [mbKey, folderName] of physicalFolders) {
+    if (nextMailboxIds[mbKey] && !currentMailboxIds[mbKey]) {
+      nextFolder = folderName;
+      break;
+    }
+  }
+  if (!nextFolder) {
+    if (nextMailboxIds['mb:trash']) nextFolder = 'trash';
+    else if (nextMailboxIds['mb:junk']) nextFolder = 'spam';
+    else if (nextMailboxIds['mb:inbox']) nextFolder = 'inbox';
+    else if (nextMailboxIds['mb:archive']) nextFolder = 'archive';
+    else if (row.folder === 'inbox' && !nextMailboxIds['mb:inbox'] && row.status !== 'draft') nextFolder = 'archive';
+  }
 
   if (nextFolder && nextFolder !== row.folder) {
     stmts.push(db.prepare('UPDATE threads SET folder = ?, snoozed_until = NULL, updated_at = ? WHERE id = ?').bind(nextFolder, now, row.thread_id));
