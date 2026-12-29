@@ -7,7 +7,7 @@ import { useAction } from '../../lib/hooks';
 import { useSession, useUser } from '../../lib/session';
 import type { Mailbox } from '../../lib/types';
 import { Button } from '../../components/ui/button';
-import { Checkbox, Field, Input, PasswordInput, Select } from '../../components/ui/form';
+import { Checkbox, ChoiceCards, Field, Input, PasswordInput, Select, Switch } from '../../components/ui/form';
 import { Badge, Card, CardHeader, CopyButton, EmptyState } from '../../components/ui/misc';
 import { ConfirmDialog, Dialog } from '../../components/ui/overlay';
 
@@ -174,8 +174,8 @@ function CreateAppPassword({
       <Dialog
         open
         onClose={onClose}
-        title="Copy your new app password"
-        description="It won't be shown again. Paste it into your mail app along with the server URL and username below."
+        title="Ready to connect"
+        description="Copy these into your JMAP client. The password is shown only once."
         footer={
           <Button variant="primary" onClick={onClose}>
             Done
@@ -183,18 +183,21 @@ function CreateAppPassword({
         }
       >
         <div className="space-y-3">
-          <div>
-            <div className="mb-1 text-xs font-medium text-muted">App password</div>
-            <div className="flex items-center gap-2 rounded-lg border border-border bg-surface-2 p-3">
-              <span className="min-w-0 flex-1 font-mono text-[13px] break-all">{created}</span>
-              <CopyButton text={created} />
+          <div className="flex items-center gap-3 rounded-lg border border-primary/30 bg-primary-soft/40 px-3 py-2.5">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+                <span>App password</span>
+                <span className="text-faint">· Shown once</span>
+              </div>
+              <div className="mt-0.5 font-mono text-[13px] break-all text-fg">{created}</div>
             </div>
+            <CopyButton text={created} />
           </div>
           <div className="divide-y divide-border rounded-lg border border-border">
             <div className="flex items-center justify-between gap-2 px-3 py-2">
               <div className="min-w-0">
                 <div className="text-[11px] font-medium text-muted">Server URL</div>
-                <div className="truncate font-mono text-xs">{discoveryUrl}</div>
+                <div className="truncate font-mono text-xs text-fg">{discoveryUrl}</div>
               </div>
               <CopyButton text={discoveryUrl} />
             </div>
@@ -202,9 +205,9 @@ function CreateAppPassword({
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <div className="min-w-0">
                   <div className="text-[11px] font-medium text-muted">Username</div>
-                  <div className="truncate font-mono text-xs">{username}</div>
+                  <div className="truncate font-mono text-xs text-fg">{username}</div>
                   {(!showMode || mode === 'separate') && (
-                    <div className="mt-0.5 text-[11px] text-muted">With separate inboxes, you can also use any authorized inbox address as the username to connect that inbox directly.</div>
+                    <div className="mt-0.5 text-[11px] text-muted">Or any authorized inbox address to connect that inbox directly.</div>
                   )}
                 </div>
                 <CopyButton text={username} />
@@ -221,7 +224,8 @@ function CreateAppPassword({
       open
       onClose={onClose}
       title="Connect a JMAP app"
-      description="Use these details with a new app password to connect any JMAP mail client."
+      description="Generate a dedicated app password for a JMAP mail client."
+      footerStart="Server URL & password shown next"
       footer={
         <Button
           variant="primary"
@@ -242,75 +246,74 @@ function CreateAppPassword({
             })
           }
         >
-          Create app password
+          Create password
         </Button>
       }
     >
-      <div className="space-y-4">
-        <div className="divide-y divide-border rounded-lg border border-border bg-surface-2/60">
-          <div className="flex items-center justify-between gap-2 px-3 py-2">
-            <div className="min-w-0">
-              <div className="text-[11px] font-medium text-muted">Server URL</div>
-              <div className="truncate font-mono text-xs">{discoveryUrl}</div>
-            </div>
-            <CopyButton text={discoveryUrl} />
-          </div>
-          {username && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-medium text-muted">Username</div>
-                <div className="truncate font-mono text-xs">{username}</div>
-                {(!showMode || mode === 'separate') && (
-                  <div className="mt-0.5 text-[11px] text-muted">With separate inboxes, you can also use any authorized inbox address as the username to connect that inbox directly.</div>
-                )}
-              </div>
-              <CopyButton text={username} />
-            </div>
-          )}
-        </div>
-        <Field label="Name" hint="Which app or device uses it, e.g. Jovra on iPhone.">
-          <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={60} />
-        </Field>
-        <Field label="Access">
-          <Checkbox
-            label="Read-only"
-            hint="Read and search mail, without moving, deleting, labeling, or sending."
-            checked={readOnly}
-            onChange={setReadOnly}
-          />
-        </Field>
-        <Field label="Inboxes">
-          <div className="space-y-2">
-            <Checkbox label="All my inboxes, including ones I join later" checked={limit === null} onChange={(on) => setLimit(on ? null : [])} />
-            {limit !== null &&
-              mailboxes.map((b) => <Checkbox key={b.id} label={b.address} checked={limit.includes(b.id)} onChange={(on) => setLimit(toggle(limit, b.id, on))} />)}
-          </div>
-        </Field>
-        {showMode && (
-          <Field
-            label="Account layout"
-            hint={
-              mode === 'unified'
-                ? 'Recommended for clients that only load one account per login. Combines all selected inboxes into one JMAP account, adds per-inbox folders under Inboxes, and exposes every sendable address as a Send As identity.'
-                : 'Includes all selected inboxes in the JMAP session so multi-account clients can import them all at once. For simpler clients that only load one account per login, Unified is recommended (or sign in once per inbox using its address as the username).'
-            }
-          >
-            <Select value={mode} onChange={(e) => setMode(e.target.value as 'separate' | 'unified')}>
-              <option value="separate">Separate JMAP accounts (one per inbox)</option>
-              <option value="unified">Unified JMAP account (Send As + per-inbox folders)</option>
+      <div className="space-y-3.5">
+        <div className="grid gap-3 sm:grid-cols-[1fr_132px]">
+          <Field label="Name">
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Jovra on iPhone" autoFocus maxLength={60} />
+          </Field>
+          <Field label="Expires">
+            <Select value={days} onChange={(e) => setDays(e.target.value)}>
+              <option value="">Never</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+              <option value="365">1 year</option>
             </Select>
           </Field>
+        </div>
+
+        {showMode && (
+          <Field label="Account layout">
+            <ChoiceCards
+              value={mode}
+              onChange={setMode}
+              options={[
+                {
+                  value: 'separate',
+                  label: 'Separate',
+                  hint: 'All inboxes in one session for multi-account clients, or sign in with any inbox address.',
+                },
+                {
+                  value: 'unified',
+                  label: 'Unified',
+                  hint: 'Recommended for single-account clients. Merges inboxes with Send As.',
+                },
+              ]}
+            />
+          </Field>
         )}
-        <Field label="Expires">
-          <Select value={days} onChange={(e) => setDays(e.target.value)}>
-            <option value="">Never</option>
-            <option value="30">In 30 days</option>
-            <option value="90">In 90 days</option>
-            <option value="365">In a year</option>
-          </Select>
-        </Field>
-        <Field label="Your password" hint="App passwords keep working after you sign out, so creating one needs your password.">
-          <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+
+        <div className="divide-y divide-border rounded-lg border border-border">
+          <div>
+            <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-fg">All inboxes</div>
+                <div className="text-[11.5px] text-muted">Include inboxes you join later</div>
+              </div>
+              <Switch checked={limit === null} onChange={(on) => setLimit(on ? null : [])} label="All inboxes" />
+            </div>
+            {limit !== null && (
+              <div className="grid gap-1.5 px-3 pt-1 pb-2.5 sm:grid-cols-2">
+                {mailboxes.map((b) => (
+                  <Checkbox key={b.id} label={b.address} checked={limit.includes(b.id)} onChange={(on) => setLimit(toggle(limit, b.id, on))} />
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-fg">Read-only</div>
+              <div className="text-[11.5px] text-muted">Read and search only, no moving or sending</div>
+            </div>
+            <Switch checked={readOnly} onChange={setReadOnly} label="Read-only" />
+          </div>
+        </div>
+
+        <Field label="Your password">
+          <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password to confirm" autoComplete="current-password" />
         </Field>
       </div>
     </Dialog>
