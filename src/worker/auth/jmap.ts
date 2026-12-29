@@ -105,7 +105,7 @@ function parseAuthHeader(header: string): { scheme: 'bearer' | 'basic'; secret: 
 }
 
 function unauthorized(c: Context): Response {
-  return problemResponse(c, 401, 'Use a JMAP app password with HTTP Basic or Bearer auth. Create one in Settings > App passwords.', 'about:blank', {
+  return problemResponse(c, 401, 'Use a JMAP app password with HTTP Basic or Bearer auth. Create one in Settings > JMAP.', 'about:blank', {
     'WWW-Authenticate': 'Basic realm="OpenInbox", charset="UTF-8"',
   });
 }

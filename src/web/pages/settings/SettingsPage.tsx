@@ -5,7 +5,7 @@ import { useSession } from '../../lib/session';
 import { AppearanceSettings, DevicesSettings, ProfileSettings, SecuritySettings } from './AccountSettings';
 import { MAIL_SECTIONS, MailboxSettings, type MailSection } from './MailboxSettings';
 import { ApiKeysSettings } from './ApiKeysSettings';
-import { AppPasswordsSettings } from './AppPasswordsSettings';
+import { JmapSettings } from './JmapSettings';
 
 const ACCOUNT = [
   { to: 'profile', label: 'Profile', Icon: UserRound, element: <ProfileSettings /> },
@@ -13,7 +13,7 @@ const ACCOUNT = [
   { to: 'security', label: 'Security', Icon: ShieldCheck, element: <SecuritySettings /> },
   { to: 'devices', label: 'Devices', Icon: MonitorSmartphone, element: <DevicesSettings /> },
   { to: 'api-keys', label: 'API keys', Icon: Braces, element: <ApiKeysSettings /> },
-  { to: 'app-passwords', label: 'App passwords', Icon: KeyRound, element: <AppPasswordsSettings /> },
+  { to: 'jmap', label: 'JMAP', Icon: KeyRound, element: <JmapSettings /> },
 ];
 
 const MAIL_ICONS: Record<MailSection, typeof UserRound> = {
@@ -50,7 +50,7 @@ export default function SettingsPage() {
       <aside className="shrink-0 border-b border-border md:w-[232px] md:border-r md:border-b-0">
         <nav className="scroll-thin flex gap-px overflow-x-auto p-2 md:flex-col md:px-2.5 md:py-3.5">
           {heading('Account', true)}
-          {ACCOUNT.filter((a) => a.to !== 'app-passwords' || session?.jmap === 'on').map((a) => link(a.to, a.label, a.Icon))}
+          {ACCOUNT.filter((a) => a.to !== 'jmap' || session?.jmap === 'on').map((a) => link(a.to, a.label, a.Icon))}
           {heading('Mail')}
           {MAIL_SECTIONS.map((m) => link(m.id, m.label, MAIL_ICONS[m.id], search))}
         </nav>
@@ -66,6 +66,7 @@ export default function SettingsPage() {
             ))}
             {/* Older links. */}
             <Route path="account" element={<Navigate to="/settings/profile" replace />} />
+            <Route path="app-passwords" element={<Navigate to="/settings/jmap" replace />} />
             <Route path="mailboxes/*" element={<Navigate to="/settings/signature" replace />} />
             <Route path="*" element={<Navigate to="/settings/profile" replace />} />
           </Routes>

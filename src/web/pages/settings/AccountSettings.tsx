@@ -23,6 +23,7 @@ import {
   unsubscribeFromPush,
 } from '../../lib/push';
 import { Phones } from '../../components/Phones';
+import { JmapPasswordsListCard } from './JmapSettings';
 
 // Each section is its own page in the settings sidebar.
 export function ProfileSettings() {
@@ -57,9 +58,16 @@ export function SecuritySettings() {
 export function DevicesSettings() {
   return (
     <div className="space-y-6">
-      <PageHeader title="Devices" description="Phones and browsers connected to your account. Remove any you don't recognize." />
+      <PageHeader title="Devices" description="Phones, browsers, and JMAP apps connected to your account. Remove or revoke any you don't recognize." />
       <Phones />
       <Sessions />
+      <JmapPasswordsListCard
+        title="JMAP apps"
+        description="App passwords connected via JMAP. Revoking one stops that app from syncing right away."
+        showCreate={false}
+        actionLabel="Revoke"
+        hideWhenEmptyAndDisabled
+      />
     </div>
   );
 }
