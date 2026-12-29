@@ -52,9 +52,9 @@ app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such API r
 // Security headers for every API response.
 app.use('*', async (c, next) => {
   await next();
-  // Drain request bodies a handler didn't read, so the HTTP connection can be reused.
+  // Cancel unread request bodies so rejected oversized payloads are not buffered into RAM.
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.raw.body && !c.req.raw.bodyUsed) {
-    await c.req.raw.arrayBuffer().catch(() => undefined);
+    await c.req.raw.body.cancel().catch(() => undefined);
   }
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('Referrer-Policy', 'no-referrer');

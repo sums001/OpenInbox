@@ -26,6 +26,35 @@ function safeMime(raw: string | undefined, fallback = 'application/octet-stream'
   return MIME_TYPE.test(clean) ? clean : fallback;
 }
 
+export async function readBodyWithLimit(req: Request, maxBytes: number): Promise<Uint8Array | 'too_large'> {
+  const body = req.body;
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return 'too_large';
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 export async function downloadBlob(c: Context<AppBindings>): Promise<Response> {
   let account;
   try {
@@ -37,7 +66,15 @@ export async function downloadBlob(c: Context<AppBindings>): Promise<Response> {
 
   const blobId = c.req.param('blobId') ?? '';
   if (!blobId) return problemResponse(c, 404, 'Blob not found.');
-  const name = c.req.param('name') ? decodeURIComponent(c.req.param('name')!) : '';
+  let name = '';
+  const rawName = c.req.param('name');
+  if (rawName) {
+    try {
+      name = decodeURIComponent(rawName);
+    } catch {
+      return problemResponse(c, 400, 'Invalid filename encoding.');
+    }
+  }
   const typeParam = c.req.query('type');
   const db = c.env.DB;
   const settings = await loadSettings(db);
@@ -45,6 +82,7 @@ export async function downloadBlob(c: Context<AppBindings>): Promise<Response> {
   if (!boxIds.length) return problemResponse(c, 404, 'Blob not found.');
 
   let bytes: Uint8Array | null = null;
+  let stream: ReadableStream<Uint8Array> | null = null;
   let storedType: string;
   let defaultName: string;
 
@@ -73,10 +111,15 @@ export async function downloadBlob(c: Context<AppBindings>): Promise<Response> {
     storedType = 'message/rfc822';
     defaultName = name || `${(row.subject || 'message').replace(/[^\w .-]+/g, '').trim().slice(0, 60) || 'message'}.eml`;
     if (row.raw_key && row.raw_store) {
-      const store = await storeFor(c.env, settings, row.raw_store);
-      bytes = (await store?.get(row.raw_key)) ?? null;
+      if (row.raw_store === 'r2') {
+        const r2 = await r2Store(c.env, settings);
+        stream = (await r2?.getStream(row.raw_key)) ?? null;
+      } else {
+        const store = await storeFor(c.env, settings, row.raw_store);
+        bytes = (await store?.get(row.raw_key)) ?? null;
+      }
     }
-    if (!bytes) {
+    if (!bytes && !stream) {
       const body = await first<{ text: string; html: string | null }>(db, 'SELECT text, html FROM message_bodies WHERE message_id = ?', id);
       const raw = buildMime({
         from: { name: row.from_name, address: row.from_addr },
@@ -129,16 +172,21 @@ export async function downloadBlob(c: Context<AppBindings>): Promise<Response> {
     );
     if (!u) return problemResponse(c, 404, 'Blob not found.');
     const kind = u.storage_key.startsWith('d1uploads/') ? 'd1' : 'r2';
-    bytes = (await (await storeFor(c.env, settings, kind))?.get(u.storage_key)) ?? null;
+    if (kind === 'r2') {
+      const r2 = await r2Store(c.env, settings);
+      stream = (await r2?.getStream(u.storage_key)) ?? null;
+    } else {
+      bytes = (await (await storeFor(c.env, settings, kind))?.get(u.storage_key)) ?? null;
+    }
     storedType = u.content_type;
     defaultName = name || u.filename || 'upload';
   } else {
     return problemResponse(c, 404, 'Blob not found.');
   }
 
-  if (!bytes) return problemResponse(c, 404, 'Blob data is no longer available.');
+  if (!bytes && !stream) return problemResponse(c, 404, 'Blob data is no longer available.');
   const contentType = typeParam ? safeMime(typeParam, safeMime(storedType)) : storedType.includes(';') ? storedType : safeMime(storedType);
-  return new Response(bytes, {
+  return new Response(stream ?? bytes, {
     headers: {
       'Content-Type': contentType,
       'Content-Disposition': contentDisposition('attachment', defaultName),
@@ -168,15 +216,16 @@ export async function uploadBlob(c: Context<AppBindings>): Promise<Response> {
   const maxBytes = r2 ? MAX_R2_UPLOAD : RAW_D1_MAX_BYTES;
 
   const contentLength = Number(c.req.header('content-length') ?? 0);
-  if (contentLength > maxBytes) {
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     return problemResponse(c, 413, `File exceeds the maximum upload size (${r2 ? '20 MB' : `${Math.floor(RAW_D1_MAX_BYTES / 1000)} KB without R2`}).`, 'urn:ietf:params:jmap:error:limit');
   }
 
-  const bytes = new Uint8Array(await c.req.arrayBuffer());
-  if (!bytes.byteLength) return problemResponse(c, 400, 'Upload body is empty.');
-  if (bytes.byteLength > maxBytes) {
+  const read = await readBodyWithLimit(c.req.raw, maxBytes);
+  if (read === 'too_large') {
     return problemResponse(c, 413, `File exceeds the maximum upload size (${r2 ? '20 MB' : `${Math.floor(RAW_D1_MAX_BYTES / 1000)} KB without R2`}).`, 'urn:ietf:params:jmap:error:limit');
   }
+  const bytes = read;
+  if (!bytes.byteLength) return problemResponse(c, 400, 'Upload body is empty.');
 
   const contentType = safeMime(c.req.header('content-type'));
   const id = crypto.randomUUID();

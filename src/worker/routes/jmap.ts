@@ -5,8 +5,9 @@ import { RAW_D1_MAX_BYTES } from '../../shared/constants';
 import { currentKey } from '../auth/api-key';
 import { currentUser } from '../auth/middleware';
 import { HttpError } from '../lib/errors';
+import { logError } from '../lib/log';
 import { loadJmapAccounts } from '../jmap/accounts';
-import { downloadBlob, uploadBlob } from '../jmap/blobs';
+import { downloadBlob, readBodyWithLimit, uploadBlob } from '../jmap/blobs';
 import {
   handleEmailChanges,
   handleEmailGet,
@@ -36,6 +37,10 @@ import {
   CAP_CORE,
   CAP_MAIL,
   CAP_SUBMISSION,
+  MAX_CALLS_IN_REQUEST,
+  MAX_OBJECTS_IN_GET,
+  MAX_OBJECTS_IN_SET,
+  MAX_SIZE_REQUEST,
   JmapMethodError,
   resolveArgs,
   SUPPORTED_CAPABILITIES,
@@ -84,11 +89,11 @@ jmap.get('/session', async (c) => {
       [CAP_CORE]: {
         maxSizeUpload: maxUpload,
         maxConcurrentUpload: 4,
-        maxSizeRequest: 10 * 1024 * 1024,
+        maxSizeRequest: MAX_SIZE_REQUEST,
         maxConcurrentRequests: 4,
-        maxCallsInRequest: 16,
-        maxObjectsInGet: 500,
-        maxObjectsInSet: 100,
+        maxCallsInRequest: MAX_CALLS_IN_REQUEST,
+        maxObjectsInGet: MAX_OBJECTS_IN_GET,
+        maxObjectsInSet: MAX_OBJECTS_IN_SET,
         collationAlgorithms: ['i;ascii-numeric', 'i;ascii-casemap', 'i;octet'],
       },
       [CAP_MAIL]: {},
@@ -112,15 +117,36 @@ jmap.get('/session', async (c) => {
 });
 
 jmap.post('/', async (c) => {
-  let body: JsonObject;
+  const contentLength = Number(c.req.header('content-length') ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_SIZE_REQUEST) {
+    return new Response(
+      JSON.stringify({ type: 'urn:ietf:params:jmap:error:limit', status: 413, detail: 'Request body exceeds maxSizeRequest.' }),
+      { status: 413, headers: { 'Content-Type': 'application/problem+json' } },
+    );
+  }
+  const rawBytes = await readBodyWithLimit(c.req.raw, MAX_SIZE_REQUEST);
+  if (rawBytes === 'too_large') {
+    return new Response(
+      JSON.stringify({ type: 'urn:ietf:params:jmap:error:limit', status: 413, detail: 'Request body exceeds maxSizeRequest.' }),
+      { status: 413, headers: { 'Content-Type': 'application/problem+json' } },
+    );
+  }
+  let parsed: unknown;
   try {
-    body = (await c.req.json()) as JsonObject;
+    parsed = JSON.parse(new TextDecoder().decode(rawBytes));
   } catch {
     return new Response(
       JSON.stringify({ type: 'urn:ietf:params:jmap:error:notJSON', status: 400, detail: 'Request body must be valid JSON.' }),
       { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
     );
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return new Response(
+      JSON.stringify({ type: 'urn:ietf:params:jmap:error:notRequest', status: 400, detail: 'Request body must be a JSON object.' }),
+      { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
+    );
+  }
+  const body = parsed as JsonObject;
 
   const using = Array.isArray(body.using) ? body.using : null;
   const methodCalls = Array.isArray(body.methodCalls) ? body.methodCalls : null;
@@ -235,7 +261,8 @@ jmap.post('/', async (c) => {
         const type = e.status === 429 ? 'limit' : e.status === 403 ? 'forbidden' : e.status === 404 ? 'notFound' : 'serverFail';
         methodResponses.push(['error', { type, description: e.message }, callId]);
       } else {
-        methodResponses.push(['error', { type: 'serverFail', description: e instanceof Error ? e.message : 'Internal error' }, callId]);
+        logError('jmap.method_failed', e, { method, callId });
+        methodResponses.push(['error', { type: 'serverFail', description: 'Internal server error.' }, callId]);
       }
     }
   }
