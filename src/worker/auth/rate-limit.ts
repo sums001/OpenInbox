@@ -14,6 +14,8 @@ export const PAIR_PER_IP: Limit = { max: 10, windowMs: 15 * 60_000 };
 // Per user across all their API keys. Counted in memory (allowRequest), so a request that only
 // reads writes nothing to D1.
 export const API_PER_USER: Limit = { max: 60, windowMs: 60_000 };
+// JMAP clients issue parallel sync and blob requests, so they get a higher per-minute allowance.
+export const JMAP_PER_USER: Limit = { max: 120, windowMs: 60_000 };
 // What one user's API keys may write to D1 in a day, in rows: 15% of the free plan's 100,000.
 // Past those, D1 refuses every query until midnight UTC, and incoming mail isn't stored.
 export const API_WRITES_PER_USER: Limit = { max: 15_000, windowMs: 24 * 3_600_000 };
@@ -100,20 +102,29 @@ export async function clearFailures(db: D1Database, key: string): Promise<void> 
 }
 
 const requests = new Map<number, { count: number; start: number }>();
+const jmapRequests = new Map<number, { count: number; start: number }>();
+
+function checkWindow(map: Map<number, { count: number; start: number }>, limit: Limit, userId: number, now: number): number | null {
+  const current = map.get(userId);
+  if (!current || now - current.start >= limit.windowMs) {
+    if (map.size >= 1000) for (const [id, r] of map) if (now - r.start >= limit.windowMs) map.delete(id);
+    map.set(userId, { count: 1, start: now });
+    return null;
+  }
+  if (current.count >= limit.max) return Math.max(1, Math.ceil((current.start + limit.windowMs - now) / 1000));
+  current.count += 1;
+  return null;
+}
 
 // Counts one API request of the user, or returns the seconds to wait when the minute is full. Each
 // isolate keeps its own count, so a client that reaches several of them can get somewhat more
 // through. That is fine here: this limit is about load, and spendWrites guards the D1 budget.
 export function allowRequest(userId: number, now = Date.now()): number | null {
-  const current = requests.get(userId);
-  if (!current || now - current.start >= API_PER_USER.windowMs) {
-    if (requests.size >= 1000) for (const [id, r] of requests) if (now - r.start >= API_PER_USER.windowMs) requests.delete(id);
-    requests.set(userId, { count: 1, start: now });
-    return null;
-  }
-  if (current.count >= API_PER_USER.max) return Math.max(1, Math.ceil((current.start + API_PER_USER.windowMs - now) / 1000));
-  current.count += 1;
-  return null;
+  return checkWindow(requests, API_PER_USER, userId, now);
+}
+
+export function allowJmapRequest(userId: number, now = Date.now()): number | null {
+  return checkWindow(jmapRequests, JMAP_PER_USER, userId, now);
 }
 
 // Takes `rows` from the user's daily allowance of API writes, or returns the seconds to wait when

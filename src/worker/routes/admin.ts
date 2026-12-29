@@ -636,6 +636,7 @@ admin.get('/settings', async (c) => {
     senderLogos: s.senderLogos,
     tracking: s.tracking,
     autoDomains: s.autoDomains,
+    jmap: s.jmap,
     appUrl: s.appUrl,
     version: __APP_VERSION__,
     keyRotation: !!c.env.ENCRYPTION_KEY_PREVIOUS,
