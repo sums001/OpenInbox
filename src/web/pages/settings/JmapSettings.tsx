@@ -8,7 +8,7 @@ import { useSession, useUser } from '../../lib/session';
 import type { Mailbox } from '../../lib/types';
 import { Button } from '../../components/ui/button';
 import { Checkbox, Field, Input, PasswordInput, Select } from '../../components/ui/form';
-import { Alert, Badge, Card, CardHeader, CopyButton, EmptyState, PageHeader } from '../../components/ui/misc';
+import { Badge, Card, CardHeader, CopyButton, EmptyState } from '../../components/ui/misc';
 import { ConfirmDialog, Dialog } from '../../components/ui/overlay';
 
 interface AppPassword {
@@ -23,18 +23,6 @@ interface AppPassword {
   expiresAt: number | null;
   lastUsedAt: number | null;
   lastUsedIp: string | null;
-}
-
-function CopyRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between gap-3 px-5 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-muted">{label}</div>
-        <div className="truncate font-mono text-[13px] text-fg">{value}</div>
-      </div>
-      <CopyButton text={value} />
-    </div>
-  );
 }
 
 export function JmapPasswordsListCard({
@@ -154,50 +142,6 @@ export function JmapPasswordsListCard({
         Mail apps using this password stop syncing right away.
       </ConfirmDialog>
     </>
-  );
-}
-
-export function JmapSettings() {
-  const { data: session } = useSession();
-  const user = useUser();
-  const enabled = session?.jmap === 'on';
-
-  const discoveryUrl = `${location.origin}/.well-known/jmap`;
-  const apiUrl = `${location.origin}/api/jmap`;
-
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="JMAP"
-        description="Connect JMAP mail clients like Thunderbird, Ltt.rs, or Meli using a dedicated app password instead of your sign-in password."
-      />
-
-      {!enabled && (
-        <Alert tone="warning">
-          JMAP is turned off for this instance. Ask an administrator to enable <strong>JMAP mail clients</strong> in Admin → Settings to connect new apps.
-        </Alert>
-      )}
-
-      {enabled && (
-        <Card>
-          <CardHeader
-            icon={<KeyRound className="h-5 w-5" />}
-            title="Connection details"
-            description="Use HTTP Basic auth with your username and an app password, or send the app password as a Bearer token."
-          />
-          <div className="divide-y divide-border">
-            <CopyRow label="Server / discovery URL" value={discoveryUrl} />
-            <CopyRow label="JMAP API URL" value={apiUrl} />
-            {user?.email && <CopyRow label="Username" value={user.email} />}
-          </div>
-          <div className="border-t border-border px-5 py-3 text-xs text-muted">
-            In <strong>Separate</strong> mode you can also sign in with any specific inbox address to make it the default account.
-          </div>
-        </Card>
-      )}
-
-      <JmapPasswordsListCard />
-    </div>
   );
 }
 
