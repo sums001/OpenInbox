@@ -44,7 +44,7 @@ export const apiKeyAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
   const row = await first<KeyRow>(
     db,
     `SELECT k.id, k.kind, k.name AS key_name, k.user_id, k.scopes, k.mailbox_ids, k.expires_at, k.last_used_at, u.email, u.name, u.role, u.status, u.totp_enabled, u.preferences
-       FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.key_hash = ? AND k.kind IN ('key', 'device')`,
+       FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.key_hash = ?`,
     await sha256Hex(m[1]),
   );
   const now = Date.now();

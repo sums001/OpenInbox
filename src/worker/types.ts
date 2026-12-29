@@ -17,17 +17,24 @@ export interface SessionInfo {
   mfaPending: boolean;
 }
 
-// The API key behind an /api/v1 or /api/jmap request.
+// The API key behind an /api/v1 request.
 export interface ApiKeyInfo {
   id: number;
   // 'device': the key of a phone connected by QR code (services/devices.ts).
-  // 'jmap': an app password for JMAP clients (auth/jmap.ts).
-  kind: 'key' | 'device' | 'jmap';
+  kind: 'key' | 'device';
   name: string;
   scopes: ApiScope[];
   mailboxIds: number[] | null;
-  jmapMode?: JmapMode;
-  jmapLoginAddress?: string | null;
+}
+
+// The app password behind an /api/jmap request (auth/jmap.ts).
+export interface JmapKeyInfo {
+  id: number;
+  name: string;
+  scopes: ApiScope[];
+  mailboxIds: number[] | null;
+  mode: JmapMode;
+  loginAddress: string | null;
 }
 
 export type AppBindings = {
@@ -37,5 +44,6 @@ export type AppBindings = {
     user: SessionUser | null;
     session: SessionInfo | null;
     apiKey: ApiKeyInfo | null;
+    jmapKey?: JmapKeyInfo | null;
   };
 };

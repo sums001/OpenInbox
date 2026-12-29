@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { body } from '../lib/validate';
-import { apiKeySchema, deviceUpdateSchema, jmapPasswordSchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
+import { apiKeySchema, deviceUpdateSchema, pairDecisionSchema, passwordChangeSchema, profileSchema, pushSubscriptionSchema, pushUnsubscribeSchema, totpSchema, trustedSenderSchema } from '../../shared/schemas';
 import { createPairing, decidePairing, listDevices, pairingStatus, removeDeviceAdmin } from '../services/devices';
 import { intParam } from '../lib/validate';
 import { all, first, run } from '../db/db';
@@ -15,10 +15,10 @@ import { changePassword, type UserRow } from '../services/users';
 import { audit } from '../services/audit';
 import { accessibleMailboxes } from '../auth/access';
 import { newApiKey } from '../auth/api-key';
-import { newJmapPassword } from '../auth/jmap';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { getOrGenerateVapidKeys, notifyUser } from '../services/webpush';
+import { jmapPasswords } from './jmap-passwords';
 
 export const account = new Hono<AppBindings>();
 
@@ -194,100 +194,6 @@ account.delete('/api-keys/:id', async (c) => {
   return c.json({ ok: true });
 });
 
-// JMAP app passwords. The password is shown once, when created; only its hash is stored.
-const MAX_JMAP_PASSWORDS = 20;
-
-account.get('/jmap-passwords', async (c) => {
-  const user = currentUser(c);
-  const rows = await all<{
-    id: number;
-    name: string;
-    prefix: string;
-    scopes: string;
-    mailbox_ids: string | null;
-    jmap_mode: string;
-    created_at: number;
-    expires_at: number | null;
-    last_used_at: number | null;
-    last_used_ip: string | null;
-  }>(
-    c.env.DB,
-    "SELECT id, name, prefix, scopes, mailbox_ids, jmap_mode, created_at, expires_at, last_used_at, last_used_ip FROM api_keys WHERE user_id = ? AND kind = 'jmap' ORDER BY created_at DESC",
-    user.id,
-  );
-  return c.json(
-    rows.map((r) => {
-      const scopes = parseJson<string[]>(r.scopes, []);
-      return {
-        id: r.id,
-        name: r.name,
-        prefix: r.prefix,
-        scopes,
-        readOnly: !scopes.includes('modify') && !scopes.includes('send'),
-        mailboxIds: parseJson<number[] | null>(r.mailbox_ids, null),
-        mode: r.jmap_mode === 'unified' ? 'unified' : 'separate',
-        createdAt: r.created_at,
-        expiresAt: r.expires_at,
-        lastUsedAt: r.last_used_at,
-        lastUsedIp: r.last_used_ip,
-      };
-    }),
-  );
-});
-
-account.post('/jmap-passwords', async (c) => {
-  if (c.get('settings').jmap !== 'on') throw forbidden('JMAP is disabled by your administrator.');
-  const user = currentUser(c);
-  const input = await body(c, jmapPasswordSchema);
-  const row = await first<UserRow>(c.env.DB, 'SELECT * FROM users WHERE id = ?', user.id);
-  if (!row || !(await verifyPassword(input.password, row.password_hash))) throw new HttpError(400, 'wrong_password', 'Your password is not correct.');
-  const count = await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) AS n FROM api_keys WHERE user_id = ? AND kind = 'jmap'", user.id);
-  if ((count?.n ?? 0) >= MAX_JMAP_PASSWORDS) throw badRequest(`You can have at most ${MAX_JMAP_PASSWORDS} app passwords. Delete one you no longer use.`);
-  let mailboxIds: number[] | null = null;
-  if (input.mailboxIds?.length) {
-    const own = (await accessibleMailboxes(c.env.DB, user)).map((a) => a.mailboxId);
-    mailboxIds = [...new Set(input.mailboxIds)];
-    if (mailboxIds.some((id) => !own.includes(id))) throw badRequest('You can only limit an app password to mailboxes you are a member of.');
-  }
-  const scopes = input.readOnly ? ['read'] : ['read', 'modify', 'send'];
-  const mode = mailboxIds && mailboxIds.length === 1 ? 'separate' : input.mode;
-  const { password, prefix, hash } = await newJmapPassword();
-  const id = newId();
-  const now = Date.now();
-  const expiresAt = input.expiresInDays ? now + input.expiresInDays * 86_400_000 : null;
-  await run(
-    c.env.DB,
-    "INSERT INTO api_keys (id, user_id, kind, name, prefix, key_hash, scopes, mailbox_ids, jmap_mode, created_at, expires_at) VALUES (?, ?, 'jmap', ?, ?, ?, ?, ?, ?, ?, ?)",
-    id,
-    user.id,
-    input.name,
-    prefix,
-    hash,
-    JSON.stringify(scopes),
-    mailboxIds ? JSON.stringify(mailboxIds) : null,
-    mode,
-    now,
-    expiresAt,
-  );
-  await audit(c.env.DB, {
-    userId: user.id,
-    action: 'account.jmap_password_created',
-    target: prefix,
-    details: { name: input.name, readOnly: input.readOnly, mode, mailboxIds },
-    ip: clientIp(c),
-  });
-  return c.json({ id, password, name: input.name, prefix, scopes, readOnly: input.readOnly, mailboxIds, mode, createdAt: now, expiresAt, lastUsedAt: null, lastUsedIp: null });
-});
-
-account.delete('/jmap-passwords/:id', async (c) => {
-  const user = currentUser(c);
-  const id = Number(c.req.param('id'));
-  const key = await first<{ prefix: string }>(c.env.DB, "SELECT prefix FROM api_keys WHERE id = ? AND user_id = ? AND kind = 'jmap'", id, user.id);
-  if (!key) throw notFound('App password not found.');
-  await run(c.env.DB, 'DELETE FROM api_keys WHERE id = ?', id);
-  await audit(c.env.DB, { userId: user.id, action: 'account.jmap_password_deleted', target: key.prefix, ip: clientIp(c) });
-  return c.json({ ok: true });
-});
 account.get('/push/vapid-public-key', async (c) => {
   const keys = await getOrGenerateVapidKeys(c.env);
   return c.json({ publicKey: keys.publicKey });
@@ -393,3 +299,5 @@ account.post('/devices/pairing/:id', async (c) => {
   await audit(c.env.DB, { userId: user.id, action: allow ? 'account.device_connected' : 'account.device_denied', target: r.name, details, ip: clientIp(c) });
   return c.json(r);
 });
+
+account.route('/jmap-passwords', jmapPasswords);

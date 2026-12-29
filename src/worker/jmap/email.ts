@@ -2,7 +2,8 @@
 import { Buffer } from 'node:buffer';
 import type { Context } from 'hono';
 import type { AppBindings } from '../types';
-import { assertWrites, currentKey } from '../auth/api-key';
+import { assertWrites } from '../auth/api-key';
+import { currentJmapKey } from '../auth/jmap';
 import { ROWS_PER_THREAD_ACTION } from '../auth/rate-limit';
 import { all, first, placeholders, run } from '../db/db';
 import { loadSettings } from '../db/settings';
@@ -1119,7 +1120,7 @@ export async function handleEmailSet(c: Context<AppBindings>, args: JsonObject, 
       const rawAtts = Array.isArray(raw.attachments) ? (raw.attachments as JsonObject[]) : [];
       const uploadIds: string[] = [];
       const attachmentIds: number[] = [];
-      const key = currentKey(c);
+      const key = currentJmapKey(c);
       let missingBlob = false;
       for (const a of rawAtts) {
         const bid = typeof a.blobId === 'string' ? a.blobId : '';
@@ -1127,7 +1128,10 @@ export async function handleEmailSet(c: Context<AppBindings>, args: JsonObject, 
           const uploadId = bid.slice(4);
           const owned = await first<{ id: string }>(
             db,
-            'SELECT id FROM uploads WHERE id = ? AND user_id = ? AND jmap_key_id = ? AND jmap_account_id = ?',
+            `SELECT u.id
+               FROM uploads u
+               JOIN jmap_upload_scopes s ON s.upload_id = u.id
+              WHERE u.id = ? AND u.user_id = ? AND s.password_id = ? AND s.account_id = ?`,
             uploadId,
             user.id,
             key.id,
@@ -1288,10 +1292,13 @@ export async function handleEmailImport(c: Context<AppBindings>, args: JsonObjec
       continue;
     }
     const uploadId = blobId.slice(4);
-    const key = currentKey(c);
+    const key = currentJmapKey(c);
     const u = await first<{ storage_key: string }>(
       db,
-      'SELECT storage_key FROM uploads WHERE id = ? AND user_id = ? AND jmap_key_id = ? AND jmap_account_id = ?',
+      `SELECT u.storage_key
+         FROM uploads u
+         JOIN jmap_upload_scopes s ON s.upload_id = u.id
+        WHERE u.id = ? AND u.user_id = ? AND s.password_id = ? AND s.account_id = ?`,
       uploadId,
       user.id,
       key.id,

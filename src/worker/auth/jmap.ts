@@ -3,12 +3,14 @@
 // accepted on JMAP endpoints, and oij_ app passwords are never accepted on /api/v1/*.
 import { Buffer } from 'node:buffer';
 import type { Context, MiddlewareHandler } from 'hono';
-import type { AppBindings } from '../types';
+import type { AppBindings, JmapKeyInfo } from '../types';
 import { JMAP_PASSWORD_PREFIX, type ApiScope, type JmapMode, type Role } from '../../shared/constants';
 import { first, placeholders } from '../db/db';
+import { HttpError } from '../lib/errors';
 import { parseJson } from '../lib/json';
 import { randomToken, sha256Hex } from '../lib/crypto';
 import { MINUTE } from '../lib/time';
+import { accessibleMailboxes, type MailboxAccess } from './access';
 import { allowJmapRequest, JMAP_PER_USER } from './rate-limit';
 import { clientIp } from './middleware';
 
@@ -66,7 +68,7 @@ interface JmapKeyRow {
   user_id: number;
   scopes: string;
   mailbox_ids: string | null;
-  jmap_mode: string;
+  mode: string;
   expires_at: number | null;
   last_used_at: number | null;
   email: string;
@@ -134,10 +136,10 @@ export const jmapAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
   const db = c.env.DB;
   const row = await first<JmapKeyRow>(
     db,
-    `SELECT k.id, k.name AS key_name, k.user_id, k.scopes, k.mailbox_ids, k.jmap_mode, k.expires_at, k.last_used_at,
+    `SELECT k.id, k.name AS key_name, k.user_id, k.scopes, k.mailbox_ids, k.mode, k.expires_at, k.last_used_at,
             u.email, u.name, u.role, u.status, u.totp_enabled, u.preferences
-       FROM api_keys k JOIN users u ON u.id = k.user_id
-      WHERE k.key_hash = ? AND k.kind = 'jmap'`,
+       FROM jmap_passwords k JOIN users u ON u.id = k.user_id
+      WHERE k.key_hash = ?`,
     await sha256Hex(parsed.secret),
   );
   const now = Date.now();
@@ -184,11 +186,11 @@ export const jmapAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
 
   if (!row.last_used_at || now - row.last_used_at > MINUTE) {
     c.executionCtx.waitUntil(
-      db.prepare('UPDATE api_keys SET last_used_at = ?, last_used_ip = ? WHERE id = ?').bind(now, clientIp(c), row.id).run().catch(() => undefined),
+      db.prepare('UPDATE jmap_passwords SET last_used_at = ?, last_used_ip = ? WHERE id = ?').bind(now, clientIp(c), row.id).run().catch(() => undefined),
     );
   }
 
-  const jmapMode: JmapMode = row.jmap_mode === 'unified' ? 'unified' : 'separate';
+  const jmapMode: JmapMode = row.mode === 'unified' ? 'unified' : 'separate';
   c.set('user', {
     id: row.user_id,
     email: row.email,
@@ -198,14 +200,25 @@ export const jmapAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
     totpEnabled: !!row.totp_enabled,
     preferences: parseJson(row.preferences, {}),
   });
-  c.set('apiKey', {
+  c.set('jmapKey', {
     id: row.id,
-    kind: 'jmap',
     name: row.key_name,
     scopes: parseJson<ApiScope[]>(row.scopes, []),
     mailboxIds,
-    jmapMode,
-    jmapLoginAddress,
+    mode: jmapMode,
+    loginAddress: jmapLoginAddress,
   });
   return next();
 };
+
+export function currentJmapKey(c: Context<AppBindings>): JmapKeyInfo {
+  const key = c.get('jmapKey');
+  if (!key) throw new HttpError(401, 'unauthorized', 'JMAP app password required.');
+  return key;
+}
+
+export async function jmapKeyMailboxes(c: Context<AppBindings>): Promise<MailboxAccess[]> {
+  const key = currentJmapKey(c);
+  const access = await accessibleMailboxes(c.env.DB, c.get('user')!);
+  return key.mailboxIds ? access.filter((a) => key.mailboxIds!.includes(a.mailboxId)) : access;
+}

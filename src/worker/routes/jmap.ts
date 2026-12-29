@@ -2,8 +2,7 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { RAW_D1_MAX_BYTES } from '../../shared/constants';
-import { currentKey } from '../auth/api-key';
-import { problemResponse } from '../auth/jmap';
+import { currentJmapKey, problemResponse } from '../auth/jmap';
 import { currentUser } from '../auth/middleware';
 import { HttpError } from '../lib/errors';
 import { logError } from '../lib/log';
@@ -78,7 +77,7 @@ export const jmap = new Hono<AppBindings>();
 
 jmap.get('/session', async (c) => {
   const user = currentUser(c);
-  const key = currentKey(c);
+  const key = currentJmapKey(c);
   const { accounts, primaryAccountId } = await loadJmapAccounts(c);
   const primary = accounts.find((a) => a.id === primaryAccountId);
   const origin = new URL(c.req.url).origin;
@@ -138,7 +137,7 @@ jmap.get('/session', async (c) => {
     },
     accounts: accountMap,
     primaryAccounts,
-    username: key.jmapLoginAddress ?? primary?.name ?? user.email,
+    username: key.loginAddress ?? primary?.name ?? user.email,
     apiUrl: `${origin}/api/jmap`,
     downloadUrl: `${origin}/api/jmap/download/{accountId}/{blobId}/{name}?type={type}`,
     uploadUrl: `${origin}/api/jmap/upload/{accountId}`,

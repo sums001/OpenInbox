@@ -799,4 +799,65 @@ describe('JMAP server', () => {
     ]);
     expect(restored.body.methodResponses[0][1].list[0].mailboxIds).toEqual({ 'mb:inbox': true });
   });
+
+  it('stores app passwords in jmap_passwords, cascades upload scopes on revoke, and revokes on password reset and owner recovery', async () => {
+    await enableJmap();
+    const apiKeysBefore = (await env.DB.prepare('SELECT COUNT(*) AS n FROM api_keys').first<{ n: number }>())?.n ?? 0;
+
+    // App password is stored only in jmap_passwords, never api_keys.
+    const passA = await newAppPass({ name: 'Cascade Test', mode: 'separate' });
+    const apiKeysAfter = (await env.DB.prepare('SELECT COUNT(*) AS n FROM api_keys').first<{ n: number }>())?.n ?? 0;
+    expect(apiKeysAfter).toBe(apiKeysBefore);
+    expect(await env.DB.prepare('SELECT id FROM jmap_passwords WHERE id = ?').bind(passA.id).first()).toBeTruthy();
+
+    // Upload creates a matching row in jmap_upload_scopes; revoking the password cascades it.
+    const ulRes = await jmapFetch(`/api/jmap/upload/${adminBoxId}`, `Bearer ${passA.password}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'scoped-upload',
+    });
+    expect(ulRes.status).toBe(201);
+    const { blobId } = (await ulRes.json()) as { blobId: string };
+    const uploadId = blobId.slice(4);
+    expect(await env.DB.prepare('SELECT upload_id FROM jmap_upload_scopes WHERE upload_id = ? AND password_id = ?').bind(uploadId, passA.id).first()).toBeTruthy();
+
+    await admin.del(`/api/account/jmap-passwords/${passA.id}`);
+    expect(await env.DB.prepare('SELECT upload_id FROM jmap_upload_scopes WHERE upload_id = ?').bind(uploadId).first()).toBeNull();
+    // The underlying upload row stays eligible for retention cleanup.
+    expect(await env.DB.prepare('SELECT id FROM uploads WHERE id = ?').bind(uploadId).first()).toBeTruthy();
+
+    // Admin password reset revokes the user's active JMAP app passwords.
+    const memberUser = await admin.post('/api/admin/users', {
+      name: 'Bob Member',
+      email: 'bob@example.com',
+      role: 'member',
+      mailboxIds: [supportBoxId],
+    });
+    const bobClient = new Client();
+    await bobClient.get('/api/auth/session');
+    await bobClient.post('/api/auth/login', { email: 'bob@example.com', password: memberUser.password });
+    await bobClient.post('/api/account/password', { current: memberUser.password, next: 'bob new strong pass' });
+    const bobPass = (await bobClient.post('/api/account/jmap-passwords', {
+      password: 'bob new strong pass',
+      name: 'Bob Phone',
+      mode: 'separate',
+    })) as { id: number; password: string };
+    expect((await jmapSession(`Bearer ${bobPass.password}`)).status).toBe(200);
+
+    await admin.post(`/api/admin/users/${memberUser.id}/reset-password`);
+    expect(await env.DB.prepare('SELECT id FROM jmap_passwords WHERE id = ?').bind(bobPass.id).first()).toBeNull();
+    expect((await jmapSession(`Bearer ${bobPass.password}`)).status).toBe(401);
+
+    // Owner recovery revokes the owner's active JMAP app passwords.
+    const ownerPass = await newAppPass({ name: 'Owner Phone', mode: 'separate' });
+    expect((await jmapSession(`Bearer ${ownerPass.password}`)).status).toBe(200);
+    const recoverRes = await admin.request('POST', '/api/auth/recover', {
+      email: 'admin@example.com',
+      setupKey: env.ENCRYPTION_KEY,
+      newPassword: 'recovered owner password',
+    });
+    expect(recoverRes.status).toBe(200);
+    expect(await env.DB.prepare('SELECT id FROM jmap_passwords WHERE id = ?').bind(ownerPass.id).first()).toBeNull();
+    expect((await jmapSession(`Bearer ${ownerPass.password}`)).status).toBe(401);
+  });
 });

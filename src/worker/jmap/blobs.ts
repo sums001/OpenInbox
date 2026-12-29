@@ -5,12 +5,12 @@ import { Buffer } from 'node:buffer';
 import type { Context } from 'hono';
 import type { AppBindings } from '../types';
 import { RAW_D1_MAX_BYTES } from '../../shared/constants';
-import { first, run } from '../db/db';
+import { first } from '../db/db';
 import { loadSettings } from '../db/settings';
-import { assertWrites, currentKey } from '../auth/api-key';
+import { assertWrites } from '../auth/api-key';
 import { ROWS_PER_THREAD_ACTION } from '../auth/rate-limit';
 import { currentUser } from '../auth/middleware';
-import { problemResponse } from '../auth/jmap';
+import { currentJmapKey, problemResponse } from '../auth/jmap';
 import { HttpError } from '../lib/errors';
 import { contentDisposition } from '../mail/decode';
 import { buildMime } from '../mail/mime';
@@ -168,10 +168,13 @@ export async function downloadBlob(c: Context<AppBindings>): Promise<Response> {
   } else if (blobId.startsWith('upl:')) {
     const id = blobId.slice(4);
     const user = currentUser(c);
-    const key = currentKey(c);
+    const key = currentJmapKey(c);
     const u = await first<{ storage_key: string; filename: string; content_type: string }>(
       db,
-      'SELECT storage_key, filename, content_type FROM uploads WHERE id = ? AND user_id = ? AND jmap_key_id = ? AND jmap_account_id = ?',
+      `SELECT u.storage_key, u.filename, u.content_type
+         FROM uploads u
+         JOIN jmap_upload_scopes s ON s.upload_id = u.id
+        WHERE u.id = ? AND u.user_id = ? AND s.password_id = ? AND s.account_id = ?`,
       id,
       user.id,
       key.id,
@@ -262,25 +265,20 @@ export async function uploadBlob(c: Context<AppBindings>): Promise<Response> {
 
   const contentType = safeMime(c.req.header('content-type'));
   const id = crypto.randomUUID();
-  const key = currentKey(c);
+  const key = currentJmapKey(c);
   const storageKey = r2 ? `uploads/${id}` : `d1uploads/${id}`;
   const store = r2 ?? (await storeFor(c.env, settings, 'd1'));
   if (!store) return problemResponse(c, 500, 'Storage is unavailable.');
 
   await store.put(storageKey, bytes, contentType);
-  await run(
-    db,
-    'INSERT INTO uploads (id, user_id, storage_key, filename, content_type, size, created_at, jmap_key_id, jmap_account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    id,
-    user.id,
-    storageKey,
-    'upload',
-    contentType,
-    bytes.byteLength,
-    Date.now(),
-    key.id,
-    account.id,
-  );
+  await db.batch([
+    db
+      .prepare('INSERT INTO uploads (id, user_id, storage_key, filename, content_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, user.id, storageKey, 'upload', contentType, bytes.byteLength, Date.now()),
+    db
+      .prepare('INSERT INTO jmap_upload_scopes (upload_id, password_id, account_id) VALUES (?, ?, ?)')
+      .bind(id, key.id, account.id),
+  ]);
 
   return c.json(
     {

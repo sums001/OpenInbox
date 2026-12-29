@@ -2,7 +2,7 @@
 // separate JMAP accounts (one per mailbox) or a single unified JMAP account.
 import type { Context } from 'hono';
 import type { AppBindings } from '../types';
-import { currentKey, keyMailboxes } from '../auth/api-key';
+import { currentJmapKey, jmapKeyMailboxes } from '../auth/jmap';
 import { currentUser } from '../auth/middleware';
 import { all, placeholders } from '../db/db';
 import { JmapMethodError } from './types';
@@ -45,9 +45,9 @@ export function stateOf(mailboxes: JmapMailboxInfo[], mode: 'separate' | 'unifie
 
 export async function loadJmapAccounts(c: Context<AppBindings>): Promise<{ accounts: JmapAccount[]; primaryAccountId: string }> {
   const user = currentUser(c);
-  const key = currentKey(c);
-  const mode = key.jmapMode === 'unified' ? 'unified' : 'separate';
-  const access = await keyMailboxes(c);
+  const key = currentJmapKey(c);
+  const mode = key.mode === 'unified' ? 'unified' : 'separate';
+  const access = await jmapKeyMailboxes(c);
   if (!access.length) return { accounts: [], primaryAccountId: '' };
 
   const ids = access.map((a) => a.mailboxId);
@@ -75,7 +75,7 @@ export async function loadJmapAccounts(c: Context<AppBindings>): Promise<{ accou
 
   // Pick the primary mailbox: Basic-auth login address -> user's own email -> first mailbox.
   let primaryMailboxId = mailboxes[0].id;
-  const preferredAddresses = [key.jmapLoginAddress, user.email.toLowerCase()].filter((x): x is string => !!x);
+  const preferredAddresses = [key.loginAddress, user.email.toLowerCase()].filter((x): x is string => !!x);
   for (const pref of preferredAddresses) {
     const direct = mailboxes.find((m) => m.address.toLowerCase() === pref);
     if (direct) {
