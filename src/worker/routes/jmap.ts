@@ -2,6 +2,7 @@
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
 import { RAW_D1_MAX_BYTES } from '../../shared/constants';
+import { currentKey } from '../auth/api-key';
 import { currentUser } from '../auth/middleware';
 import { HttpError } from '../lib/errors';
 import { loadJmapAccounts } from '../jmap/accounts';
@@ -46,7 +47,9 @@ export const jmap = new Hono<AppBindings>();
 
 jmap.get('/session', async (c) => {
   const user = currentUser(c);
+  const key = currentKey(c);
   const { accounts, primaryAccountId } = await loadJmapAccounts(c);
+  const primary = accounts.find((a) => a.id === primaryAccountId);
   const origin = new URL(c.req.url).origin;
   const maxUpload = c.get('settings').storageMode === 'r2' ? 20 * 1024 * 1024 : RAW_D1_MAX_BYTES;
   const sessionState = accounts.map((a) => `${a.id}=${a.state}`).join(';') || '0';
@@ -99,7 +102,7 @@ jmap.get('/session', async (c) => {
           [CAP_SUBMISSION]: primaryAccountId,
         }
       : {},
-    username: user.email,
+    username: key.jmapLoginAddress ?? primary?.name ?? user.email,
     apiUrl: `${origin}/api/jmap`,
     downloadUrl: `${origin}/api/jmap/download/{accountId}/{blobId}/{name}?type={type}`,
     uploadUrl: `${origin}/api/jmap/upload/{accountId}`,

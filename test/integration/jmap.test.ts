@@ -132,10 +132,19 @@ describe('JMAP server', () => {
     expect(okEmail.status).toBe(200);
     expect(okEmail.body.primaryAccounts[CAP_MAIL]).toBe(String(adminBoxId));
 
-    // Basic auth with secondary mailbox address works and selects it as primaryAccount.
+    // Basic auth with secondary mailbox address works and selects it as primaryAccount + username.
     const okSupport = await jmapSession(basicHeader('support@example.com', appPass.password));
     expect(okSupport.status).toBe(200);
     expect(okSupport.body.primaryAccounts[CAP_MAIL]).toBe(String(supportBoxId));
+    expect(okSupport.body.username).toBe('support@example.com');
+
+    // Bearer auth scoped to a single secondary mailbox also reports that mailbox as username.
+    const supportOnlyPass = await newAppPass({ name: 'Support only', mailboxIds: [supportBoxId] });
+    const okSupportBearer = await jmapSession(`Bearer ${supportOnlyPass.password}`);
+    expect(okSupportBearer.status).toBe(200);
+    expect(okSupportBearer.body.primaryAccounts[CAP_MAIL]).toBe(String(supportBoxId));
+    expect(okSupportBearer.body.username).toBe('support@example.com');
+    await admin.del(`/api/account/jmap-passwords/${supportOnlyPass.id}`);
 
     // Bearer auth works.
     const okBearer = await jmapSession(`Bearer ${appPass.password}`);
