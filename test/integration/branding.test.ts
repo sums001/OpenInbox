@@ -76,4 +76,28 @@ describe('custom branding', () => {
     }
     expect(await branding()).toEqual({ logoUrl: LOGO, faviconUrl: FAVICON });
   });
+
+  it('sets, preserves, validates, and resets accentColor', async () => {
+    expect((await admin.get('/api/admin/settings')).accentColor).toBe('');
+    expect((await admin.get('/api/auth/session')).accentColor).toBe('');
+
+    await admin.patch('/api/admin/settings', { accentColor: '  #2563EB  ' });
+    expect((await admin.get('/api/admin/settings')).accentColor).toBe('#2563eb');
+    expect((await admin.get('/api/auth/session')).accentColor).toBe('#2563eb');
+
+    // Unrelated updates keep accentColor intact.
+    await admin.patch('/api/admin/settings', { instanceName: 'Blue Mail' });
+    expect((await admin.get('/api/admin/settings')).accentColor).toBe('#2563eb');
+
+    // Rejects invalid values / CSS injection attempts.
+    for (const bad of ['#fff', 'red', '#2563eb; --bg: red', 'javascript:alert(1)', '2563eb']) {
+      expect(await admin.status('PATCH', '/api/admin/settings', { accentColor: bad }), `accentColor=${bad}`).toBe(400);
+    }
+    expect((await admin.get('/api/admin/settings')).accentColor).toBe('#2563eb');
+
+    // Empty string resets to default built-in theme.
+    await admin.patch('/api/admin/settings', { accentColor: '' });
+    expect((await admin.get('/api/admin/settings')).accentColor).toBe('');
+    expect((await admin.get('/api/auth/session')).accentColor).toBe('');
+  });
 });

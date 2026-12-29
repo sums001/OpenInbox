@@ -1,5 +1,5 @@
 import { Link, NavLink, Navigate, Outlet, Route, Routes } from 'react-router';
-import { Activity, Globe, Inbox, LayoutGrid, Plug, Settings, UsersRound, Waypoints } from 'lucide-react';
+import { Activity, Globe, Inbox, LayoutGrid, Palette, Plug, Settings, UsersRound, Waypoints } from 'lucide-react';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { problemList, problemsAt, problemTotal, useOverview } from './data';
@@ -10,6 +10,7 @@ import { DomainsPage } from './DomainsPage';
 import { IntegrationsPage } from './IntegrationsPage';
 import { MailFlowPage } from './MailFlowPage';
 import { ActivityPage } from './ActivityPage';
+import { ThemingPage } from './ThemingPage';
 import { AdminSettingsPage } from './AdminSettingsPage';
 
 const items = [
@@ -20,6 +21,7 @@ const items = [
   { to: '/admin/integrations', label: 'Integrations', Icon: Plug },
   { to: '/admin/mailflow', label: 'Mail flow', Icon: Waypoints },
   { to: '/admin/activity', label: 'Activity', Icon: Activity },
+  { to: '/admin/theming', label: 'Theming', Icon: Palette },
   { to: '/admin/settings', label: 'Settings', Icon: Settings },
 ];
 
@@ -93,6 +95,7 @@ export default function AdminRoutes() {
         <Route path="integrations" element={<IntegrationsPage />} />
         <Route path="mailflow" element={<MailFlowPage />} />
         <Route path="activity" element={<ActivityPage />} />
+        <Route path="theming" element={<ThemingPage />} />
         <Route path="settings" element={<AdminSettingsPage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>

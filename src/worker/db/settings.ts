@@ -8,6 +8,7 @@ export interface AppSettings {
   instanceName: string;
   logoUrl: string | null;
   faviconUrl: string | null;
+  accentColor: string;
   appUrl: string | null;
   cfAccountId: string | null;
   cfAccountName: string | null;
@@ -34,6 +35,7 @@ const KEYS: Record<keyof AppSettings, string> = {
   instanceName: 'instance.name',
   logoUrl: 'instance.logo_url',
   faviconUrl: 'instance.favicon_url',
+  accentColor: 'instance.accent_color',
   appUrl: 'app.url',
   cfAccountId: 'cf.account_id',
   cfAccountName: 'cf.account_name',
@@ -62,6 +64,7 @@ const DEFAULTS: AppSettings = {
   instanceName: 'OpenInbox',
   logoUrl: null,
   faviconUrl: null,
+  accentColor: DEFAULT_SETTINGS.accentColor,
   appUrl: null,
   cfAccountId: null,
   cfAccountName: null,
@@ -105,7 +108,7 @@ export async function saveSettings(db: D1Database, patch: Partial<AppSettings>):
   const stmts: D1PreparedStatement[] = [];
   for (const [field, val] of Object.entries(patch) as [keyof AppSettings, unknown][]) {
     const key = KEYS[field];
-    if (val === null || val === undefined) {
+    if (val === null || val === undefined || (field === 'accentColor' && val === '')) {
       stmts.push(db.prepare('DELETE FROM settings WHERE key = ?').bind(key));
     } else {
       stmts.push(

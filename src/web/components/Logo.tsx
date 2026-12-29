@@ -29,8 +29,8 @@ export function LogoMark({ size = 28, src, className }: { size?: number; src?: s
     <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden className={`shrink-0 ${className ?? ''}`}>
       <defs>
         <linearGradient id="oi-g" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#6366f1" />
-          <stop offset="1" stopColor="#4338ca" />
+          <stop offset="0" stopColor="var(--logo-start, #6366f1)" />
+          <stop offset="1" stopColor="var(--logo-end, #4338ca)" />
         </linearGradient>
       </defs>
       <rect width="64" height="64" rx="15" fill="url(#oi-g)" />

@@ -24,6 +24,7 @@ export const FREE_LIMITS = {
 export const RAW_D1_MAX_BYTES = 950_000;
 
 export const DEFAULT_SETTINGS = {
+  accentColor: '',
   maxInboundMb: 25,
   trashRetentionDays: 30,
   spamRetentionDays: 30,

@@ -29,6 +29,7 @@ auth.get('/session', async (c) => {
     instanceName: settings.instanceName,
     logoUrl: settings.logoUrl,
     faviconUrl: settings.faviconUrl,
+    accentColor: settings.accentColor,
     version: __APP_VERSION__,
     storageMode: settings.storageMode,
     remoteImages: settings.remoteImages,

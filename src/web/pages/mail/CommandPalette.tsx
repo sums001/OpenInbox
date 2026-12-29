@@ -16,6 +16,7 @@ import {
   LayoutGrid,
   Mails,
   OctagonAlert,
+  Palette,
   Plug,
   Search,
   Send,
@@ -103,6 +104,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         ['/integrations', 'Sending providers and integrations', <Plug />],
         ['/mailflow', 'Mail flow log', <Waypoints />],
         ['/activity', 'Activity log', <Activity />],
+        ['/theming', 'Theming and branding', <Palette />],
         ['/settings', 'Instance settings', <Settings />],
       ];
       for (const [path, label, icon] of admin) out.push({ id: `admin${path}`, label, group: 'Admin', icon, run: go(`/admin${path}`) });

@@ -14,6 +14,7 @@ import { shouldAutoReply } from '../../src/worker/services/autoreply';
 import { isNewer } from '../../src/worker/services/updates';
 import { workerShare } from '../../src/worker/services/usage';
 import { num } from '../../src/web/lib/format';
+import { deriveAccentPalette, hexContrastRatio, isValidAccentColor, normalizeAccentColor } from '../../src/shared/theme';
 import type { Env } from '../../src/worker/env';
 
 describe('SPF merge', () => {
@@ -377,5 +378,33 @@ describe('dashboard figures', () => {
     expect(num(4_999_883)).toBe('5M');
     expect(num(1_250_000)).toBe('1.3M');
     expect(num(100_000)).toBe('100K');
+  });
+});
+
+describe('accent theme palette', () => {
+  it('validates and normalizes #RRGGBB hex colors strictly', () => {
+    expect(isValidAccentColor('#4f46e5')).toBe(true);
+    expect(isValidAccentColor('#ABCDEF')).toBe(true);
+    expect(normalizeAccentColor('  #2563EB ')).toBe('#2563eb');
+    expect(normalizeAccentColor('')).toBeNull();
+    expect(normalizeAccentColor('#fff')).toBeNull();
+    expect(normalizeAccentColor('red')).toBeNull();
+    expect(normalizeAccentColor('#4f46e5; --bg: red')).toBeNull();
+  });
+
+  it('derives accessible light and dark palettes across dark, vibrant, bright, and neutral colors', () => {
+    for (const hex of ['#4f46e5', '#0f172a', '#e11d48', '#047857', '#facc15', '#38bdf8', '#52525b']) {
+      const { light, dark } = deriveAccentPalette(hex);
+      expect(light.primary).toBe(hex);
+      expect(hexContrastRatio(light.primary, light.primaryFg)).toBeGreaterThanOrEqual(4.2);
+      expect(hexContrastRatio(light.primaryText, light.primarySoft)).toBeGreaterThanOrEqual(4.5);
+      expect(hexContrastRatio(dark.primary, '#15151b')).toBeGreaterThanOrEqual(4.2);
+      expect(hexContrastRatio(dark.primary, dark.primaryFg)).toBeGreaterThanOrEqual(4.2);
+      expect(hexContrastRatio(dark.primaryText, dark.primarySoft)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Bright yellow picks dark foreground text for contrast; dark indigo picks white.
+    expect(deriveAccentPalette('#facc15').light.primaryFg).toBe('#16161d');
+    expect(deriveAccentPalette('#4f46e5').light.primaryFg).toBe('#ffffff');
   });
 });
