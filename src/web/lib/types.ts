@@ -14,6 +14,7 @@ export interface Session {
   version: string;
   storageMode: 'text' | 'r2';
   remoteImages: 'block' | 'allow';
+  jmap: 'off' | 'on';
   user: (SessionUser & { mfaPending: boolean }) | null;
 }
 

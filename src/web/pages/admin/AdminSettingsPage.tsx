@@ -20,6 +20,7 @@ interface InstanceSettings {
   senderLogos: 'off' | 'on';
   tracking: 'off' | 'on';
   autoDomains: 'off' | 'on';
+  jmap: 'off' | 'on';
   appUrl: string | null;
   logoUrl: string | null;
   faviconUrl: string | null;
@@ -148,6 +149,15 @@ function GeneralSettings() {
           <Select value={s.autoDomains} onChange={(e) => set('autoDomains', e.target.value as InstanceSettings['autoDomains'])}>
             <option value="off">Leave them for me to add</option>
             <option value="on">Set them up automatically</option>
+          </Select>
+        </Field>
+        <Field
+          label="JMAP mail clients"
+          hint="Lets users connect mail apps like Thunderbird or Ltt.rs with app passwords at /.well-known/jmap."
+        >
+          <Select value={s.jmap} onChange={(e) => set('jmap', e.target.value as InstanceSettings['jmap'])}>
+            <option value="off">Off</option>
+            <option value="on">On: allow JMAP clients</option>
           </Select>
         </Field>
       </div>

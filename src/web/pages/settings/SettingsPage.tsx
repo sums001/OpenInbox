@@ -1,9 +1,11 @@
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router';
-import { Braces, CalendarClock, Download, Forward, Funnel, MonitorSmartphone, Palette, PenLine, ShieldCheck, Tag, UserRound } from 'lucide-react';
+import { Braces, CalendarClock, Download, Forward, Funnel, KeyRound, MonitorSmartphone, Palette, PenLine, ShieldCheck, Tag, UserRound } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useSession } from '../../lib/session';
 import { AppearanceSettings, DevicesSettings, ProfileSettings, SecuritySettings } from './AccountSettings';
 import { MAIL_SECTIONS, MailboxSettings, type MailSection } from './MailboxSettings';
 import { ApiKeysSettings } from './ApiKeysSettings';
+import { AppPasswordsSettings } from './AppPasswordsSettings';
 
 const ACCOUNT = [
   { to: 'profile', label: 'Profile', Icon: UserRound, element: <ProfileSettings /> },
@@ -11,6 +13,7 @@ const ACCOUNT = [
   { to: 'security', label: 'Security', Icon: ShieldCheck, element: <SecuritySettings /> },
   { to: 'devices', label: 'Devices', Icon: MonitorSmartphone, element: <DevicesSettings /> },
   { to: 'api-keys', label: 'API keys', Icon: Braces, element: <ApiKeysSettings /> },
+  { to: 'app-passwords', label: 'App passwords', Icon: KeyRound, element: <AppPasswordsSettings /> },
 ];
 
 const MAIL_ICONS: Record<MailSection, typeof UserRound> = {
@@ -25,6 +28,7 @@ const MAIL_ICONS: Record<MailSection, typeof UserRound> = {
 export default function SettingsPage() {
   // Mail sections keep the chosen inbox (?inbox=) when switching between them.
   const { search } = useLocation();
+  const { data: session } = useSession();
   const link = (to: string, label: string, Icon: typeof UserRound, keep = '') => (
     <NavLink
       key={to}
@@ -46,7 +50,7 @@ export default function SettingsPage() {
       <aside className="shrink-0 border-b border-border md:w-[232px] md:border-r md:border-b-0">
         <nav className="scroll-thin flex gap-px overflow-x-auto p-2 md:flex-col md:px-2.5 md:py-3.5">
           {heading('Account', true)}
-          {ACCOUNT.map((a) => link(a.to, a.label, a.Icon))}
+          {ACCOUNT.filter((a) => a.to !== 'app-passwords' || session?.jmap === 'on').map((a) => link(a.to, a.label, a.Icon))}
           {heading('Mail')}
           {MAIL_SECTIONS.map((m) => link(m.id, m.label, MAIL_ICONS[m.id], search))}
         </nav>
