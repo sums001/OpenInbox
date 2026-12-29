@@ -7,6 +7,11 @@ export const CAP_SUBMISSION = 'urn:ietf:params:jmap:submission';
 
 export const SUPPORTED_CAPABILITIES = new Set([CAP_CORE, CAP_MAIL, CAP_SUBMISSION]);
 
+export const MAX_CALLS_IN_REQUEST = 16;
+export const MAX_OBJECTS_IN_GET = 500;
+export const MAX_OBJECTS_IN_SET = 100;
+export const MAX_SIZE_REQUEST = 10 * 1024 * 1024;
+
 export type JsonObject = Record<string, unknown>;
 export type Invocation = [string, JsonObject, string];
 
@@ -28,6 +33,28 @@ export class JmapMethodError extends Error {
   }
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isForbiddenKey(key: string): boolean {
+  return FORBIDDEN_KEYS.has(key);
+}
+
+export function assertSafeKey(key: string): void {
+  if (FORBIDDEN_KEYS.has(key)) {
+    throw new JmapMethodError('invalidArguments', `Forbidden property name: ${key}`);
+  }
+}
+
+export function nullProtoMap<T = unknown>(init?: Record<string, T>): Record<string, T> {
+  const out = Object.create(null) as Record<string, T>;
+  if (init) {
+    for (const [k, v] of Object.entries(init)) {
+      if (!FORBIDDEN_KEYS.has(k)) out[k] = v;
+    }
+  }
+  return out;
+}
+
 export function isoDate(ms: number): string {
   return new Date(ms).toISOString();
 }
@@ -41,13 +68,13 @@ export function parseIsoDate(raw: unknown): number | null {
 export function resolveCreationId(id: string, createdIds: Record<string, string>): string {
   if (id.startsWith('#')) {
     const key = id.slice(1);
-    if (key in createdIds) return createdIds[key];
+    if (!FORBIDDEN_KEYS.has(key) && Object.hasOwn(createdIds, key)) return createdIds[key];
   }
   return id;
 }
 
-// RFC 6901 JSON Pointer with RFC 8620 Section 3.7 '*' wildcard support for arrays.
-function unescapePointer(token: string): string {
+// RFC 6901 JSON Pointer unescaping (~1 -> /, then ~0 -> ~).
+export function unescapePointer(token: string): string {
   return token.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
@@ -55,12 +82,18 @@ function evalPointer(value: unknown, pointer: string): unknown {
   if (pointer === '') return value;
   if (!pointer.startsWith('/')) throw new JmapMethodError('invalidResultReference', `Invalid JSON pointer: ${pointer}`);
   const tokens = pointer.slice(1).split('/').map(unescapePointer);
+  for (const token of tokens) {
+    if (FORBIDDEN_KEYS.has(token)) {
+      throw new JmapMethodError('invalidArguments', `Forbidden pointer segment: ${token}`);
+    }
+  }
   return evalTokens(value, tokens);
 }
 
 function evalTokens(current: unknown, tokens: string[]): unknown {
   if (!tokens.length) return current;
   const [head, ...rest] = tokens;
+  assertSafeKey(head);
   if (head === '*') {
     if (!Array.isArray(current)) throw new JmapMethodError('invalidResultReference', 'Wildcard "*" can only be applied to an array.');
     const out: unknown[] = [];
@@ -80,7 +113,7 @@ function evalTokens(current: unknown, tokens: string[]): unknown {
   }
   if (current !== null && typeof current === 'object') {
     const obj = current as JsonObject;
-    if (!(head in obj)) throw new JmapMethodError('invalidResultReference', `Property not found in reference: ${head}`);
+    if (!Object.hasOwn(obj, head)) throw new JmapMethodError('invalidResultReference', `Property not found in reference: ${head}`);
     return evalTokens(obj[head], rest);
   }
   throw new JmapMethodError('invalidResultReference', `Cannot traverse "${head}" on primitive value.`);
@@ -88,15 +121,17 @@ function evalTokens(current: unknown, tokens: string[]): unknown {
 
 // RFC 8620 Section 3.7: resolve `#prop` back-references against prior methodResponses in the batch.
 export function resolveArgs(rawArgs: JsonObject, responses: Invocation[]): JsonObject {
-  const out: JsonObject = {};
+  const out = Object.create(null) as JsonObject;
   for (const [key, val] of Object.entries(rawArgs)) {
     if (!key.startsWith('#')) {
-      if (key in out) throw new JmapMethodError('invalidArguments', `Duplicate argument "${key}" and "#${key}".`);
+      assertSafeKey(key);
+      if (Object.hasOwn(out, key)) throw new JmapMethodError('invalidArguments', `Duplicate argument "${key}" and "#${key}".`);
       out[key] = val;
       continue;
     }
     const target = key.slice(1);
-    if (target in rawArgs) throw new JmapMethodError('invalidArguments', `Both "${target}" and "#${target}" were provided.`);
+    assertSafeKey(target);
+    if (Object.hasOwn(rawArgs, target)) throw new JmapMethodError('invalidArguments', `Both "${target}" and "#${target}" were provided.`);
     if (!val || typeof val !== 'object' || Array.isArray(val)) {
       throw new JmapMethodError('invalidResultReference', `Invalid result reference for "${key}".`);
     }
@@ -113,27 +148,43 @@ export function resolveArgs(rawArgs: JsonObject, responses: Invocation[]): JsonO
   return out;
 }
 
+function cloneNullProto(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cloneNullProto);
+  if (value !== null && typeof value === 'object') {
+    const out = Object.create(null) as JsonObject;
+    for (const [k, v] of Object.entries(value as JsonObject)) {
+      if (!FORBIDDEN_KEYS.has(k)) out[k] = cloneNullProto(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 // RFC 8620 Section 5.3 PatchObject helper (handles nested `/` keys and `null` deletion).
 export function applyPatch(base: JsonObject, patch: JsonObject): JsonObject {
-  const result: JsonObject = structuredClone(base);
+  const result = cloneNullProto(base) as JsonObject;
   for (const [rawPath, val] of Object.entries(patch)) {
     if (!rawPath.includes('/')) {
-      if (val === null) delete result[rawPath];
-      else result[rawPath] = val;
+      const key = unescapePointer(rawPath);
+      assertSafeKey(key);
+      if (val === null) delete result[key];
+      else result[key] = cloneNullProto(val);
       continue;
     }
     const parts = rawPath.split('/').map(unescapePointer);
+    for (const part of parts) assertSafeKey(part);
     let cursor = result;
     for (let i = 0; i < parts.length - 1; i++) {
       const part = parts[i];
-      if (!cursor[part] || typeof cursor[part] !== 'object' || Array.isArray(cursor[part])) {
-        cursor[part] = {};
+      const existing = Object.hasOwn(cursor, part) ? cursor[part] : undefined;
+      if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+        cursor[part] = Object.create(null) as JsonObject;
       }
       cursor = cursor[part] as JsonObject;
     }
     const leaf = parts[parts.length - 1];
     if (val === null) delete cursor[leaf];
-    else cursor[leaf] = val;
+    else cursor[leaf] = cloneNullProto(val);
   }
   return result;
 }
@@ -142,7 +193,7 @@ export function pickProperties(obj: JsonObject, properties?: unknown): JsonObjec
   if (!Array.isArray(properties)) return obj;
   const out: JsonObject = { id: obj.id };
   for (const p of properties) {
-    if (typeof p === 'string' && p in obj) out[p] = obj[p];
+    if (typeof p === 'string' && !FORBIDDEN_KEYS.has(p) && Object.hasOwn(obj, p)) out[p] = obj[p];
   }
   return out;
 }
