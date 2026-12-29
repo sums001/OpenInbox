@@ -8,7 +8,14 @@ import { logError } from './lib/log';
 import { ensureMigrated } from './db/migrate';
 
 export default {
-  fetch: app.fetch,
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const url = new URL(request.url);
+    if (url.pathname === '/.well-known/jmap' || url.pathname === '/.well-known/jmap/') {
+      url.pathname = '/api/jmap/session';
+      return app.fetch(new Request(url.toString(), request), env, ctx);
+    }
+    return app.fetch(request, env, ctx);
+  },
 
   async email(message, env, ctx) {
     try {

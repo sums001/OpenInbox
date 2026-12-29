@@ -21,7 +21,9 @@ import { admin } from './routes/admin';
 import { webhooks } from './routes/webhooks';
 import { devices } from './routes/devices';
 import { api } from './routes/api';
+import { jmap } from './routes/jmap';
 import { apiKeyAuth, requireKeyAdmin } from './auth/api-key';
+import { jmapAuth } from './auth/jmap';
 import { relay } from './routes/relay';
 import { bimi } from './routes/bimi';
 import { tracking } from './routes/tracking';
@@ -68,7 +70,7 @@ const API_CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type, Idempotency-Key',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-  'Access-Control-Expose-Headers': 'Retry-After',
+  'Access-Control-Expose-Headers': 'Retry-After, WWW-Authenticate',
   'Access-Control-Max-Age': '86400',
 };
 const apiCors: MiddlewareHandler<AppBindings> = async (c, next) => {
@@ -77,6 +79,8 @@ const apiCors: MiddlewareHandler<AppBindings> = async (c, next) => {
   await next();
 };
 app.use('/v1/*', apiCors);
+app.use('/jmap', apiCors);
+app.use('/jmap/*', apiCors);
 app.use('/health', apiCors);
 app.use('/devices/pair', apiCors);
 app.use('/devices/pair/*', apiCors);
@@ -103,8 +107,8 @@ app.use('*', async (c, next) => {
   const path = c.req.path;
   c.set('apiKey', null);
   if (path.startsWith('/api/webhooks/') || path.startsWith('/api/relay/') || path.startsWith('/api/bimi/') || path.startsWith('/api/t/')) return next();
-  // The Inbox API never reads the session cookie; apiKeyAuth sets the user from the key.
-  if (path.startsWith('/api/v1/')) {
+  // The Inbox API and JMAP never read the session cookie; apiKeyAuth / jmapAuth set the user.
+  if (path.startsWith('/api/v1/') || path === '/api/jmap' || path.startsWith('/api/jmap/')) {
     if (!(await isSetupComplete(c.env.DB))) throw new HttpError(409, 'setup_required', 'Finish setup first.');
     return next();
   }
@@ -133,6 +137,10 @@ app.route('/v1/admin', admin);
 app.post('/v1/mcp', (c) => handleMcp(c, async (req) => app.fetch(req, c.env, c.executionCtx)));
 app.get('/v1/mcp', (c) => c.json({ error: { code: 'method_not_allowed', message: 'Send MCP requests with POST.' } }, 405));
 app.route('/v1', api);
+
+app.use('/jmap', jmapAuth);
+app.use('/jmap/*', jmapAuth);
+app.route('/jmap', jmap);
 
 // A forced password change still allows changing the password (and reading the session).
 app.use('/account/*', async (c, next) => {
