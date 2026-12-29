@@ -3,13 +3,16 @@ import type { Context } from 'hono';
 import type { AppBindings } from '../types';
 import { all, placeholders } from '../db/db';
 import { chunkIds, mailboxIdsSql, requireAccount } from './accounts';
-import { asStringArray, JmapMethodError, type JsonObject } from './types';
+import { asStringArray, JmapMethodError, MAX_OBJECTS_IN_GET, type JsonObject } from './types';
 
 export async function handleThreadGet(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
   const reqIds = asStringArray(args.ids);
   if (reqIds === null) {
     throw new JmapMethodError('requestTooLarge', 'Specify ids explicitly for Thread/get.');
+  }
+  if (reqIds.length > MAX_OBJECTS_IN_GET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_GET} ids may be requested at once.`);
   }
   const boxIds = mailboxIdsSql(account);
   if (!reqIds.length || !boxIds.length) {

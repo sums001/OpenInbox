@@ -18,6 +18,8 @@ import {
   asStringArray,
   isoDate,
   JmapMethodError,
+  MAX_OBJECTS_IN_GET,
+  MAX_OBJECTS_IN_SET,
   parseIsoDate,
   pickProperties,
   resolveCreationId,
@@ -71,8 +73,11 @@ async function listIdentities(db: D1Database, account: JmapAccount): Promise<Jso
 
 export async function handleIdentityGet(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
-  const allIds = await listIdentities(c.env.DB, account);
   const reqIds = asStringArray(args.ids);
+  if (reqIds !== null && reqIds.length > MAX_OBJECTS_IN_GET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_GET} ids may be requested at once.`);
+  }
+  const allIds = await listIdentities(c.env.DB, account);
   const properties = args.properties;
   if (reqIds === null) {
     return {
@@ -156,6 +161,9 @@ export async function handleSubmissionGet(c: Context<AppBindings>, args: JsonObj
   const account = await requireAccount(c, args.accountId);
   const boxIds = mailboxIdsSql(account);
   const reqIds = asStringArray(args.ids);
+  if (reqIds !== null && reqIds.length > MAX_OBJECTS_IN_GET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_GET} ids may be requested at once.`);
+  }
   if (!boxIds.length) return { accountId: account.id, state: account.state, list: [], notFound: reqIds ?? [] };
 
   const identities = await listIdentities(c.env.DB, account);
@@ -221,6 +229,9 @@ export async function handleSubmissionQuery(c: Context<AppBindings>, args: JsonO
   if (!boxIds.length) {
     return { accountId: account.id, queryState: account.state, canCalculateChanges: false, position: 0, ids: [], ...(args.calculateTotal ? { total: 0 } : {}) };
   }
+  if (boxIds.length > 80) {
+    throw new JmapMethodError('requestTooLarge', 'Too many mailboxes in this account for a single query.');
+  }
   const f = args.filter && typeof args.filter === 'object' ? (args.filter as JsonObject) : null;
   const where: string[] = ["direction = 'out'", "status != 'draft'"];
   const params: (string | number)[] = [...boxIds];
@@ -242,6 +253,9 @@ export async function handleSubmissionQuery(c: Context<AppBindings>, args: JsonO
   }
   if (Array.isArray(f?.emailIds)) {
     const nums = (f.emailIds as unknown[]).map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0);
+    if (params.length + nums.length > 90) {
+      throw new JmapMethodError('invalidArguments', 'Filter has too many conditions.');
+    }
     if (!nums.length) where.push('1 = 0');
     else {
       params.push(...nums);
@@ -249,21 +263,29 @@ export async function handleSubmissionQuery(c: Context<AppBindings>, args: JsonO
     }
   }
 
-  const rows = await all<{ id: number }>(
-    c.env.DB,
-    `SELECT id FROM messages WHERE mailbox_id IN (${placeholders(boxIds.length)}) AND ${where.join(' AND ')} ORDER BY sent_at DESC, id DESC`,
-    ...params,
-  );
-  const ids = rows.map((r) => `sub:${r.id}`);
   const limit = Math.min(Math.max(Math.floor(asNumber(args.limit, 50)), 1), 500);
   const pos = Math.max(Math.floor(asNumber(args.position, 0)), 0);
+  const baseSql = `FROM messages WHERE mailbox_id IN (${placeholders(boxIds.length)}) AND ${where.join(' AND ')}`;
+
+  const rows = await all<{ id: number }>(
+    c.env.DB,
+    `SELECT id ${baseSql} ORDER BY sent_at DESC, id DESC LIMIT ? OFFSET ?`,
+    ...params,
+    limit,
+    pos,
+  );
+  let total: number | undefined;
+  if (args.calculateTotal) {
+    const cnt = await first<{ total: number }>(c.env.DB, `SELECT COUNT(*) AS total ${baseSql}`, ...params);
+    total = cnt?.total ?? 0;
+  }
   return {
     accountId: account.id,
     queryState: account.state,
     canCalculateChanges: false,
     position: pos,
-    ids: ids.slice(pos, pos + limit),
-    ...(args.calculateTotal ? { total: ids.length } : {}),
+    ids: rows.map((r) => `sub:${r.id}`),
+    ...(args.calculateTotal ? { total: total ?? 0 } : {}),
   };
 }
 
@@ -290,6 +312,13 @@ export async function handleSubmissionSet(
   const account = await requireAccount(c, args.accountId);
   if (typeof args.ifInState === 'string' && args.ifInState !== account.state) {
     throw new JmapMethodError('stateMismatch');
+  }
+  const totalChanges =
+    (args.create && typeof args.create === 'object' ? Object.keys(args.create as JsonObject).length : 0) +
+    (args.update && typeof args.update === 'object' ? Object.keys(args.update as JsonObject).length : 0) +
+    (Array.isArray(args.destroy) ? args.destroy.length : 0);
+  if (totalChanges > MAX_OBJECTS_IN_SET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_SET} objects may be modified in a single call.`);
   }
   const hasMutations =
     (args.create && typeof args.create === 'object' && Object.keys(args.create as JsonObject).length > 0) ||

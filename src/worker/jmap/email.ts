@@ -23,6 +23,8 @@ import {
   asStringArray,
   isoDate,
   JmapMethodError,
+  MAX_OBJECTS_IN_GET,
+  MAX_OBJECTS_IN_SET,
   parseIsoDate,
   pickProperties,
   resolveCreationId,
@@ -178,6 +180,9 @@ export async function handleEmailGet(c: Context<AppBindings>, args: JsonObject):
   const account = await requireAccount(c, args.accountId);
   const boxIds = mailboxIdsSql(account);
   const reqIds = asStringArray(args.ids);
+  if (reqIds !== null && reqIds.length > MAX_OBJECTS_IN_GET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_GET} ids may be requested at once.`);
+  }
   const properties = args.properties;
   const fetchText = args.fetchTextBodyValues === true;
   const fetchHtml = args.fetchHTMLBodyValues === true;
@@ -347,8 +352,11 @@ export async function handleEmailGet(c: Context<AppBindings>, args: JsonObject):
 
     const bodyValues: Record<string, JsonObject> = {};
     if (b) {
+      let bodyBudget = 4 * 1024 * 1024;
       const addVal = (partId: string, raw: string) => {
-        const res = maxBodyBytes > 0 ? truncateUtf8(raw, maxBodyBytes) : { value: raw, isTruncated: false };
+        const cap = maxBodyBytes > 0 ? Math.min(maxBodyBytes, Math.max(0, bodyBudget)) : Math.max(0, bodyBudget);
+        const res = truncateUtf8(raw, cap);
+        bodyBudget -= Buffer.byteLength(res.value, 'utf8');
         bodyValues[partId] = { value: res.value, isEncodingProblem: false, isTruncated: res.isTruncated };
       };
       if ((fetchText || fetchAll) && textBody.length) addVal('text', b.text);
@@ -437,14 +445,32 @@ function buildFtsQuery(raw: string): string | null {
   return tokens.map((t) => `"${t}"*`).join(' ');
 }
 
-function compileEmailFilter(filter: unknown, account: JmapAccount, params: (string | number)[]): string {
+const MAX_FILTER_DEPTH = 8;
+const MAX_FILTER_NODES = 50;
+const MAX_QUERY_PARAMS = 90;
+const MAX_ANCHOR_SCAN = 2000;
+
+function compileEmailFilter(
+  filter: unknown,
+  account: JmapAccount,
+  params: (string | number)[],
+  boxParamCount: number,
+  state = { nodes: 0 },
+  depth = 0,
+): string {
   if (!filter || typeof filter !== 'object' || Array.isArray(filter)) return '1 = 1';
+  if (depth > MAX_FILTER_DEPTH) throw new JmapMethodError('invalidArguments', 'Filter is too deeply nested.');
+  state.nodes += 1;
+  if (state.nodes > MAX_FILTER_NODES) throw new JmapMethodError('invalidArguments', 'Filter has too many conditions.');
+  if (boxParamCount + params.length > MAX_QUERY_PARAMS) {
+    throw new JmapMethodError('invalidArguments', 'Filter has too many conditions.');
+  }
   const f = filter as JsonObject;
 
   if (Array.isArray(f.conditions)) {
     const op = f.operator === 'OR' ? 'OR' : f.operator === 'NOT' ? 'NOT' : 'AND';
     if (!f.conditions.length) return op === 'OR' ? '1 = 0' : op === 'NOT' ? '1 = 1' : '1 = 1';
-    const sub = f.conditions.map((cond) => `(${compileEmailFilter(cond, account, params)})`);
+    const sub = f.conditions.map((cond) => `(${compileEmailFilter(cond, account, params, boxParamCount, state, depth + 1)})`);
     if (op === 'NOT') return `NOT (${sub.join(' OR ')})`;
     return `(${sub.join(` ${op} `)})`;
   }
@@ -595,6 +621,9 @@ function compileEmailFilter(filter: unknown, account: JmapAccount, params: (stri
     }
   }
 
+  if (boxParamCount + params.length > MAX_QUERY_PARAMS) {
+    throw new JmapMethodError('invalidArguments', 'Filter has too many conditions.');
+  }
   return parts.length ? parts.join(' AND ') : '1 = 1';
 }
 
@@ -608,7 +637,7 @@ function buildOrderBy(sort: unknown): string {
     else if (prop === 'sentAt') clauses.push(`m.sent_at ${dir}`);
     else if (prop === 'size') clauses.push(`m.size ${dir}`);
     else if (prop === 'from') clauses.push(`m.from_addr COLLATE NOCASE ${dir}`);
-    else if (prop === 'to') clauses.push(`m.to_addrs COLLATE NOCASE ${dir}`);
+    else if (prop === 'to') clauses.push(`COALESCE(json_extract(m.to_addrs, '$[0].address'), '') COLLATE NOCASE ${dir}`);
     else if (prop === 'subject') clauses.push(`m.subject COLLATE NOCASE ${dir}`);
     else if (prop === 'hasKeyword') {
       const kw = String(s.keyword ?? '');
@@ -639,52 +668,88 @@ export async function handleEmailQuery(c: Context<AppBindings>, args: JsonObject
     };
   }
 
+  if (boxIds.length > 80) {
+    throw new JmapMethodError('requestTooLarge', 'Too many mailboxes in this account for a single query.');
+  }
   const filterParams: (string | number)[] = [];
-  const where = compileEmailFilter(args.filter, account, filterParams);
+  const where = compileEmailFilter(args.filter, account, filterParams, boxIds.length);
   const orderBy = buildOrderBy(args.sort);
   const collapse = args.collapseThreads === true;
   const limit = Math.min(Math.max(Math.floor(asNumber(args.limit, 50)), 1), 500);
   let position = Math.max(Math.floor(asNumber(args.position, 0)), 0);
+  const hasAnchor = typeof args.anchor === 'string';
+  const baseSql = `FROM messages m JOIN threads t ON t.id = m.thread_id
+                   WHERE m.mailbox_id IN (${placeholders(boxIds.length)}) AND (${where})`;
+  const baseParams: (string | number)[] = [...boxIds, ...filterParams];
 
-  // Stay within D1's bound-parameter limit by querying matching rows.
-  const allParams: (string | number)[] = [...boxIds, ...filterParams];
-  const rows = await all<{ id: number; thread_id: number }>(
-    c.env.DB,
-    `SELECT m.id, m.thread_id
-       FROM messages m JOIN threads t ON t.id = m.thread_id
-      WHERE m.mailbox_id IN (${placeholders(boxIds.length)}) AND (${where})
-      ORDER BY ${orderBy}`,
-    ...allParams,
-  );
+  let ids: string[];
+  let total: number | undefined;
 
-  let matchedIds: string[];
-  if (collapse) {
-    const seenThreads = new Set<number>();
-    matchedIds = [];
-    for (const r of rows) {
-      if (seenThreads.has(r.thread_id)) continue;
-      seenThreads.add(r.thread_id);
-      matchedIds.push(String(r.id));
+  if (hasAnchor) {
+    const rows = await all<{ id: number; thread_id: number }>(
+      c.env.DB,
+      `SELECT m.id, m.thread_id ${baseSql} ORDER BY ${orderBy} LIMIT ?`,
+      ...baseParams,
+      MAX_ANCHOR_SCAN,
+    );
+    let matchedIds: string[];
+    if (collapse) {
+      const seenThreads = new Set<number>();
+      matchedIds = [];
+      for (const r of rows) {
+        if (seenThreads.has(r.thread_id)) continue;
+        seenThreads.add(r.thread_id);
+        matchedIds.push(String(r.id));
+      }
+    } else {
+      matchedIds = rows.map((r) => String(r.id));
     }
-  } else {
-    matchedIds = rows.map((r) => String(r.id));
-  }
-
-  if (typeof args.anchor === 'string') {
-    const idx = matchedIds.indexOf(args.anchor);
+    const idx = matchedIds.indexOf(args.anchor as string);
     if (idx === -1) throw new JmapMethodError('anchorNotFound', `Anchor "${args.anchor}" not found in query results.`);
     const offset = Math.floor(asNumber(args.anchorOffset, 0));
     position = Math.max(0, idx + offset);
+    ids = matchedIds.slice(position, position + limit);
+    if (args.calculateTotal) total = matchedIds.length;
+  } else if (collapse) {
+    const rows = await all<{ id: number }>(
+      c.env.DB,
+      `WITH ranked AS (
+         SELECT m.id, ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY ${orderBy}) AS rn,
+                ROW_NUMBER() OVER (ORDER BY ${orderBy}) AS ord
+           ${baseSql}
+       )
+       SELECT id FROM ranked WHERE rn = 1 ORDER BY ord LIMIT ? OFFSET ?`,
+      ...baseParams,
+      limit,
+      position,
+    );
+    ids = rows.map((r) => String(r.id));
+    if (args.calculateTotal) {
+      const cnt = await first<{ total: number }>(c.env.DB, `SELECT COUNT(DISTINCT m.thread_id) AS total ${baseSql}`, ...baseParams);
+      total = cnt?.total ?? 0;
+    }
+  } else {
+    const rows = await all<{ id: number }>(
+      c.env.DB,
+      `SELECT m.id ${baseSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+      ...baseParams,
+      limit,
+      position,
+    );
+    ids = rows.map((r) => String(r.id));
+    if (args.calculateTotal) {
+      const cnt = await first<{ total: number }>(c.env.DB, `SELECT COUNT(*) AS total ${baseSql}`, ...baseParams);
+      total = cnt?.total ?? 0;
+    }
   }
 
-  const page = matchedIds.slice(position, position + limit);
   return {
     accountId: account.id,
     queryState: account.state,
     canCalculateChanges: false,
     position,
-    ids: page,
-    ...(args.calculateTotal ? { total: matchedIds.length } : {}),
+    ids,
+    ...(args.calculateTotal ? { total: total ?? 0 } : {}),
   };
 }
 
@@ -906,10 +971,14 @@ export async function handleEmailSet(c: Context<AppBindings>, args: JsonObject, 
   if (typeof args.ifInState === 'string' && args.ifInState !== account.state) {
     throw new JmapMethodError('stateMismatch');
   }
-  const hasMutations =
-    (args.create && typeof args.create === 'object' && Object.keys(args.create as JsonObject).length > 0) ||
-    (args.update && typeof args.update === 'object' && Object.keys(args.update as JsonObject).length > 0) ||
-    (Array.isArray(args.destroy) && args.destroy.length > 0);
+  const totalChanges =
+    (args.create && typeof args.create === 'object' ? Object.keys(args.create as JsonObject).length : 0) +
+    (args.update && typeof args.update === 'object' ? Object.keys(args.update as JsonObject).length : 0) +
+    (Array.isArray(args.destroy) ? args.destroy.length : 0);
+  if (totalChanges > MAX_OBJECTS_IN_SET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_SET} objects may be modified in a single call.`);
+  }
+  const hasMutations = totalChanges > 0;
   if (hasMutations && !account.canModify) {
     throw new JmapMethodError('accountReadOnly', 'This app password is read-only.');
   }
@@ -1123,6 +1192,9 @@ export async function handleEmailImport(c: Context<AppBindings>, args: JsonObjec
   const touched = new Set<number>();
 
   const emails = args.emails && typeof args.emails === 'object' ? (args.emails as Record<string, JsonObject>) : {};
+  if (Object.keys(emails).length > MAX_OBJECTS_IN_SET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_SET} emails may be imported in a single call.`);
+  }
   for (const [cid, spec] of Object.entries(emails)) {
     const blobId = typeof spec.blobId === 'string' ? spec.blobId : '';
     if (!blobId.startsWith('upl:')) {

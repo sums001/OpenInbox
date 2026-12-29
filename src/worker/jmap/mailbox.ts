@@ -8,7 +8,16 @@ import { all, first, placeholders } from '../db/db';
 import { newId } from '../lib/ids';
 import { bumpState } from '../services/mailboxes';
 import { chunkIds, isMailboxAllowed, isMultiInboxUnified, mailboxIdsSql, requireAccount, type JmapAccount } from './accounts';
-import { applyPatch, asStringArray, JmapMethodError, pickProperties, type JsonObject, type SetError } from './types';
+import {
+  applyPatch,
+  asStringArray,
+  JmapMethodError,
+  MAX_OBJECTS_IN_GET,
+  MAX_OBJECTS_IN_SET,
+  pickProperties,
+  type JsonObject,
+  type SetError,
+} from './types';
 
 export const SYSTEM_MAILBOXES = [
   { id: 'mb:inbox', name: 'Inbox', role: 'inbox', sortOrder: 10 },
@@ -281,8 +290,11 @@ async function listAccountMailboxes(db: D1Database, account: JmapAccount): Promi
 
 export async function handleMailboxGet(c: Context<AppBindings>, args: JsonObject): Promise<JsonObject> {
   const account = await requireAccount(c, args.accountId);
-  const allBoxes = await listAccountMailboxes(c.env.DB, account);
   const reqIds = asStringArray(args.ids);
+  if (reqIds !== null && reqIds.length > MAX_OBJECTS_IN_GET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_GET} ids may be requested at once.`);
+  }
+  const allBoxes = await listAccountMailboxes(c.env.DB, account);
   const properties = args.properties;
   if (reqIds === null) {
     return {
@@ -320,14 +332,20 @@ export async function handleMailboxChanges(c: Context<AppBindings>, args: JsonOb
   throw new JmapMethodError('cannotCalculateChanges');
 }
 
-function matchMailboxFilter(m: JmapMailbox, filter: unknown): boolean {
+const MAX_FILTER_DEPTH = 8;
+const MAX_FILTER_NODES = 50;
+
+function matchMailboxFilter(m: JmapMailbox, filter: unknown, state = { nodes: 0 }, depth = 0): boolean {
   if (!filter || typeof filter !== 'object' || Array.isArray(filter)) return true;
+  if (depth > MAX_FILTER_DEPTH) throw new JmapMethodError('invalidArguments', 'Filter is too deeply nested.');
+  state.nodes += 1;
+  if (state.nodes > MAX_FILTER_NODES) throw new JmapMethodError('invalidArguments', 'Filter has too many conditions.');
   const f = filter as JsonObject;
   if (Array.isArray(f.conditions)) {
     const op = f.operator === 'OR' ? 'OR' : f.operator === 'NOT' ? 'NOT' : 'AND';
-    if (op === 'OR') return f.conditions.some((sub) => matchMailboxFilter(m, sub));
-    if (op === 'NOT') return !f.conditions.some((sub) => matchMailboxFilter(m, sub));
-    return f.conditions.every((sub) => matchMailboxFilter(m, sub));
+    if (op === 'OR') return f.conditions.some((sub) => matchMailboxFilter(m, sub, state, depth + 1));
+    if (op === 'NOT') return !f.conditions.some((sub) => matchMailboxFilter(m, sub, state, depth + 1));
+    return f.conditions.every((sub) => matchMailboxFilter(m, sub, state, depth + 1));
   }
   if ('parentId' in f && m.parentId !== f.parentId) return false;
   if (typeof f.name === 'string' && !m.name.toLowerCase().includes(f.name.toLowerCase())) return false;
@@ -390,10 +408,14 @@ export async function handleMailboxSet(c: Context<AppBindings>, args: JsonObject
   if (typeof args.ifInState === 'string' && args.ifInState !== account.state) {
     throw new JmapMethodError('stateMismatch');
   }
-  const hasMutations =
-    (args.create && typeof args.create === 'object' && Object.keys(args.create as JsonObject).length > 0) ||
-    (args.update && typeof args.update === 'object' && Object.keys(args.update as JsonObject).length > 0) ||
-    (Array.isArray(args.destroy) && args.destroy.length > 0);
+  const totalChanges =
+    (args.create && typeof args.create === 'object' ? Object.keys(args.create as JsonObject).length : 0) +
+    (args.update && typeof args.update === 'object' ? Object.keys(args.update as JsonObject).length : 0) +
+    (Array.isArray(args.destroy) ? args.destroy.length : 0);
+  if (totalChanges > MAX_OBJECTS_IN_SET) {
+    throw new JmapMethodError('requestTooLarge', `At most ${MAX_OBJECTS_IN_SET} objects may be modified in a single call.`);
+  }
+  const hasMutations = totalChanges > 0;
   if (hasMutations && !account.canModify) {
     throw new JmapMethodError('accountReadOnly', 'This app password is read-only.');
   }
