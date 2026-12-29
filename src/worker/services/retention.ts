@@ -59,7 +59,10 @@ export async function cleanup(env: Env): Promise<void> {
   const orphans = await all<{ id: string; storage_key: string }>(db, 'SELECT id, storage_key FROM uploads WHERE created_at < ? LIMIT 50', now - DAY);
   if (orphans.length) {
     const settings = await loadSettings(db);
-    await (await storeFor(env, settings, 'r2'))?.delete(orphans.map((o) => o.storage_key)).catch(() => undefined);
+    const r2Keys = orphans.filter((o) => o.storage_key.startsWith('uploads/')).map((o) => o.storage_key);
+    const d1Keys = orphans.filter((o) => o.storage_key.startsWith('d1uploads/')).map((o) => o.storage_key);
+    if (r2Keys.length) await (await storeFor(env, settings, 'r2'))?.delete(r2Keys).catch(() => undefined);
+    if (d1Keys.length) await (await storeFor(env, settings, 'd1'))?.delete(d1Keys).catch(() => undefined);
     await run(db, `DELETE FROM uploads WHERE id IN (${placeholders(orphans.length)})`, ...orphans.map((o) => o.id));
   }
 }

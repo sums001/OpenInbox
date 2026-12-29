@@ -2,7 +2,7 @@
 import { Buffer } from 'node:buffer';
 import type { Context } from 'hono';
 import type { AppBindings } from '../types';
-import { assertWrites } from '../auth/api-key';
+import { assertWrites, currentKey } from '../auth/api-key';
 import { ROWS_PER_THREAD_ACTION } from '../auth/rate-limit';
 import { all, first, placeholders, run } from '../db/db';
 import { loadSettings } from '../db/settings';
@@ -953,18 +953,44 @@ export async function handleEmailSet(c: Context<AppBindings>, args: JsonObject, 
         resolvedFrom = match.address;
       }
 
+      const targetBox = account.mailboxes.find((m) => m.id === targetMailboxId);
+      if (!targetBox?.canSend) {
+        notCreated[cid] = { type: 'forbidden', description: 'You cannot create drafts in a read-only mailbox.' };
+        continue;
+      }
+
       const text = extractBodyContent(raw, 'textBody');
       const html = extractBodyContent(raw, 'htmlBody');
       const rawAtts = Array.isArray(raw.attachments) ? (raw.attachments as JsonObject[]) : [];
       const uploadIds: string[] = [];
       const attachmentIds: number[] = [];
+      const key = currentKey(c);
+      let missingBlob = false;
       for (const a of rawAtts) {
         const bid = typeof a.blobId === 'string' ? a.blobId : '';
-        if (bid.startsWith('upl:')) uploadIds.push(bid.slice(4));
-        else if (bid.startsWith('att:')) {
+        if (bid.startsWith('upl:')) {
+          const uploadId = bid.slice(4);
+          const owned = await first<{ id: string }>(
+            db,
+            'SELECT id FROM uploads WHERE id = ? AND user_id = ? AND jmap_key_id = ? AND jmap_account_id = ?',
+            uploadId,
+            user.id,
+            key.id,
+            account.id,
+          );
+          if (!owned) {
+            missingBlob = true;
+            break;
+          }
+          uploadIds.push(uploadId);
+        } else if (bid.startsWith('att:')) {
           const aid = Number(bid.slice(4));
           if (Number.isInteger(aid) && aid > 0) attachmentIds.push(aid);
         }
+      }
+      if (missingBlob) {
+        notCreated[cid] = { type: 'blobNotFound', description: 'Attachment blob not found in this account.' };
+        continue;
       }
 
       let replyToMessageId: number | null = null;
@@ -1104,7 +1130,15 @@ export async function handleEmailImport(c: Context<AppBindings>, args: JsonObjec
       continue;
     }
     const uploadId = blobId.slice(4);
-    const u = await first<{ storage_key: string }>(db, 'SELECT storage_key FROM uploads WHERE id = ? AND user_id = ?', uploadId, user.id);
+    const key = currentKey(c);
+    const u = await first<{ storage_key: string }>(
+      db,
+      'SELECT storage_key FROM uploads WHERE id = ? AND user_id = ? AND jmap_key_id = ? AND jmap_account_id = ?',
+      uploadId,
+      user.id,
+      key.id,
+      account.id,
+    );
     if (!u) {
       notCreated[cid] = { type: 'notFound', description: 'Uploaded blob not found.' };
       continue;

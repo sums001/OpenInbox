@@ -7,8 +7,11 @@ import type { AppBindings } from '../types';
 import { RAW_D1_MAX_BYTES } from '../../shared/constants';
 import { first, run } from '../db/db';
 import { loadSettings } from '../db/settings';
+import { assertWrites, currentKey } from '../auth/api-key';
+import { ROWS_PER_THREAD_ACTION } from '../auth/rate-limit';
 import { currentUser } from '../auth/middleware';
 import { problemResponse } from '../auth/jmap';
+import { HttpError } from '../lib/errors';
 import { contentDisposition } from '../mail/decode';
 import { buildMime } from '../mail/mime';
 import { parseJson } from '../lib/json';
@@ -18,6 +21,7 @@ import { isMailboxAllowed, mailboxIdsSql, requireAccount } from './accounts';
 import { JmapMethodError } from './types';
 
 const MAX_R2_UPLOAD = 20 * 1024 * 1024;
+const MAX_PENDING_UPLOADS_PER_USER = 50;
 const MIME_TYPE = /^[\w.+-]+\/[\w.+-]+$/;
 
 function safeMime(raw: string | undefined, fallback = 'application/octet-stream'): string {
@@ -164,11 +168,14 @@ export async function downloadBlob(c: Context<AppBindings>): Promise<Response> {
   } else if (blobId.startsWith('upl:')) {
     const id = blobId.slice(4);
     const user = currentUser(c);
+    const key = currentKey(c);
     const u = await first<{ storage_key: string; filename: string; content_type: string }>(
       db,
-      'SELECT storage_key, filename, content_type FROM uploads WHERE id = ? AND user_id = ?',
+      'SELECT storage_key, filename, content_type FROM uploads WHERE id = ? AND user_id = ? AND jmap_key_id = ? AND jmap_account_id = ?',
       id,
       user.id,
+      key.id,
+      account.id,
     );
     if (!u) return problemResponse(c, 404, 'Blob not found.');
     const kind = u.storage_key.startsWith('d1uploads/') ? 'd1' : 'r2';
@@ -227,8 +234,35 @@ export async function uploadBlob(c: Context<AppBindings>): Promise<Response> {
   const bytes = read;
   if (!bytes.byteLength) return problemResponse(c, 400, 'Upload body is empty.');
 
+  const pending = await first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM uploads WHERE user_id = ?', user.id);
+  if ((pending?.n ?? 0) >= MAX_PENDING_UPLOADS_PER_USER) {
+    return problemResponse(
+      c,
+      429,
+      `Too many pending uploads (max ${MAX_PENDING_UPLOADS_PER_USER}). Attach or wait for old uploads to expire.`,
+      'urn:ietf:params:jmap:error:limit',
+    );
+  }
+
+  try {
+    await assertWrites(c, ROWS_PER_THREAD_ACTION);
+  } catch (e) {
+    if (e instanceof HttpError && e.status === 429) {
+      const retryAfter = (e.details as { retryAfter?: number } | undefined)?.retryAfter;
+      return problemResponse(
+        c,
+        429,
+        e.message,
+        'urn:ietf:params:jmap:error:limit',
+        retryAfter ? { 'Retry-After': String(retryAfter) } : {},
+      );
+    }
+    throw e;
+  }
+
   const contentType = safeMime(c.req.header('content-type'));
   const id = crypto.randomUUID();
+  const key = currentKey(c);
   const storageKey = r2 ? `uploads/${id}` : `d1uploads/${id}`;
   const store = r2 ?? (await storeFor(c.env, settings, 'd1'));
   if (!store) return problemResponse(c, 500, 'Storage is unavailable.');
@@ -236,7 +270,7 @@ export async function uploadBlob(c: Context<AppBindings>): Promise<Response> {
   await store.put(storageKey, bytes, contentType);
   await run(
     db,
-    'INSERT INTO uploads (id, user_id, storage_key, filename, content_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO uploads (id, user_id, storage_key, filename, content_type, size, created_at, jmap_key_id, jmap_account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     id,
     user.id,
     storageKey,
@@ -244,6 +278,8 @@ export async function uploadBlob(c: Context<AppBindings>): Promise<Response> {
     contentType,
     bytes.byteLength,
     Date.now(),
+    key.id,
+    account.id,
   );
 
   return c.json(
