@@ -553,7 +553,7 @@ export async function applyThreadAction(
       );
       const uploads = await all<{ upload_key: string }>(
         db,
-        `SELECT a.upload_key FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.thread_id IN ${inList} AND a.upload_key LIKE 'uploads/%'`,
+        `SELECT a.upload_key FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.thread_id IN ${inList} AND (a.upload_key LIKE 'uploads/%' OR a.upload_key LIKE 'd1uploads/%')`,
         ...ids,
       );
       await db.batch([
@@ -571,8 +571,8 @@ export async function applyThreadAction(
 }
 
 export async function deleteBlobs(env: Env, settings: AppSettings, raws: { raw_key: string; raw_store: 'd1' | 'r2' }[], uploadKeys: string[] = []): Promise<void> {
-  const d1 = raws.filter((r) => r.raw_store === 'd1').map((r) => r.raw_key);
-  const r2 = [...raws.filter((r) => r.raw_store === 'r2').map((r) => r.raw_key), ...uploadKeys];
+  const d1 = [...raws.filter((r) => r.raw_store === 'd1').map((r) => r.raw_key), ...uploadKeys.filter((k) => k.startsWith('d1uploads/'))];
+  const r2 = [...raws.filter((r) => r.raw_store === 'r2').map((r) => r.raw_key), ...uploadKeys.filter((k) => k.startsWith('uploads/'))];
   if (d1.length) await (await storeFor(env, settings, 'd1'))?.delete(d1);
   if (r2.length) await (await storeFor(env, settings, 'r2'))?.delete(r2).catch(() => undefined);
 }

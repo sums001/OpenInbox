@@ -1,6 +1,6 @@
 import type { Env } from './env';
 import type { AppSettings } from './db/settings';
-import type { ApiScope, Role } from '../shared/constants';
+import type { ApiScope, JmapMode, Role } from '../shared/constants';
 
 export interface SessionUser {
   id: number;
@@ -17,14 +17,17 @@ export interface SessionInfo {
   mfaPending: boolean;
 }
 
-// The API key behind an /api/v1 request.
+// The API key behind an /api/v1 or /api/jmap request.
 export interface ApiKeyInfo {
   id: number;
   // 'device': the key of a phone connected by QR code (services/devices.ts).
-  kind: 'key' | 'device';
+  // 'jmap': an app password for JMAP clients (auth/jmap.ts).
+  kind: 'key' | 'device' | 'jmap';
   name: string;
   scopes: ApiScope[];
   mailboxIds: number[] | null;
+  jmapMode?: JmapMode;
+  jmapLoginAddress?: string | null;
 }
 
 export type AppBindings = {
