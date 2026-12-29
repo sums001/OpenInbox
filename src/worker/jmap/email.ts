@@ -971,7 +971,7 @@ export async function applyEmailPatch(
     else if (nextMailboxIds['mb:junk']) nextFolder = 'spam';
     else if (nextMailboxIds['mb:inbox']) nextFolder = 'inbox';
     else if (nextMailboxIds['mb:archive']) nextFolder = 'archive';
-    else if (row.folder === 'inbox' && !nextMailboxIds['mb:inbox'] && row.status !== 'draft') nextFolder = 'archive';
+    else if (row.folder === 'inbox' && currentMailboxIds['mb:inbox'] && !nextMailboxIds['mb:inbox'] && row.status !== 'draft') nextFolder = 'archive';
   }
 
   if (nextFolder && nextFolder !== row.folder) {
