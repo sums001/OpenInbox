@@ -203,6 +203,9 @@ function CreateAppPassword({
                 <div className="min-w-0">
                   <div className="text-[11px] font-medium text-muted">Username</div>
                   <div className="truncate font-mono text-xs">{username}</div>
+                  {(!showMode || mode === 'separate') && (
+                    <div className="mt-0.5 text-[11px] text-muted">With separate inboxes, you can also use any authorized inbox address as the username to connect that inbox directly.</div>
+                  )}
                 </div>
                 <CopyButton text={username} />
               </div>
@@ -257,6 +260,9 @@ function CreateAppPassword({
               <div className="min-w-0">
                 <div className="text-[11px] font-medium text-muted">Username</div>
                 <div className="truncate font-mono text-xs">{username}</div>
+                {(!showMode || mode === 'separate') && (
+                  <div className="mt-0.5 text-[11px] text-muted">With separate inboxes, you can also use any authorized inbox address as the username to connect that inbox directly.</div>
+                )}
               </div>
               <CopyButton text={username} />
             </div>
