@@ -41,13 +41,17 @@ export function JmapPasswordsListCard({
   title = 'Your app passwords',
   description = 'Main sign-in passwords and regular API keys are never accepted on JMAP endpoints.',
   showCreate = true,
+  createLabel = 'New app password',
   actionLabel = 'Revoke',
+  compact = false,
   hideWhenEmptyAndDisabled = false,
 }: {
   title?: string;
   description?: string;
   showCreate?: boolean;
+  createLabel?: string;
   actionLabel?: string;
+  compact?: boolean;
   hideWhenEmptyAndDisabled?: boolean;
 }) {
   const { data: session } = useSession();
@@ -74,16 +78,22 @@ export function JmapPasswordsListCard({
           description={description}
           action={
             showCreate && enabled ? (
-              <Button size="sm" variant="primary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>
-                New app password
+              <Button size="sm" variant="primary" icon={compact ? undefined : <Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>
+                {createLabel}
               </Button>
             ) : undefined
           }
         />
-        {passwords.data?.length === 0 && (
-          <div className="p-5">
-            <EmptyState icon={<KeyRound />} title="No app passwords yet" />
-          </div>
+        {passwords.data?.length === 0 &&
+          (compact ? (
+            <div className="px-5 py-4 text-sm text-muted">No JMAP apps connected.</div>
+          ) : (
+            <div className="p-5">
+              <EmptyState icon={<KeyRound />} title="No app passwords yet" />
+            </div>
+          ))}
+        {compact && passwords.isLoading && !passwords.data && (
+          <div className="px-5 py-4 text-sm text-muted">Loading…</div>
         )}
         <div className="divide-y divide-border">
           {passwords.data?.map((p) => {
@@ -263,7 +273,8 @@ function CreateAppPassword({
     <Dialog
       open
       onClose={onClose}
-      title="New app password"
+      title="Connect a JMAP app"
+      description="Use these details with a new app password to connect any JMAP mail client."
       footer={
         <Button
           variant="primary"
@@ -289,7 +300,25 @@ function CreateAppPassword({
       }
     >
       <div className="space-y-4">
-        <Field label="Name" hint="Which app or device uses it, e.g. Thunderbird on MacBook.">
+        <div className="divide-y divide-border rounded-lg border border-border bg-surface-2/60">
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-muted">Server URL</div>
+              <div className="truncate font-mono text-xs">{discoveryUrl}</div>
+            </div>
+            <CopyButton text={discoveryUrl} />
+          </div>
+          {username && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-medium text-muted">Username</div>
+                <div className="truncate font-mono text-xs">{username}</div>
+              </div>
+              <CopyButton text={username} />
+            </div>
+          )}
+        </div>
+        <Field label="Name" hint="Which app or device uses it, e.g. Jovra on iPhone.">
           <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={60} />
         </Field>
         <Field label="Access">
