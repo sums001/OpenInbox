@@ -25,6 +25,15 @@ describe('encoded words and parameters', () => {
     expect(decodeWords('=?UTF-8?B?4o?= =?UTF-8?B?Kr?=')).not.toContain('=?');
   });
 
+  it('decodes folded ISO-2022-JP words without inserting a replacement character', () => {
+    const s = scan(eml('Subject: =?ISO-2022-JP?B?GyRCQEE1YT1xGyhC?=\n =?ISO-2022-JP?B?GyRCQXdJVRsoQg==?=\n\n'));
+    expect(decodeWords(s.headers.subject)).toBe('請求書送付');
+  });
+
+  it('still joins an ISO-2022-JP character split between words', () => {
+    expect(decodeWords('=?ISO-2022-JP?B?GyRCQEE1?= =?ISO-2022-JP?B?YT1xQXdJVRsoQg==?=')).toBe('請求書送付');
+  });
+
   it('repairs raw UTF-8 header bytes read as latin1', () => {
     const latin1 = String.fromCharCode(...enc.encode('Grüße'));
     expect(decodeWords(latin1)).toBe('Grüße');
