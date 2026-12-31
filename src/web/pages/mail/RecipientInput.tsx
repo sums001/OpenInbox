@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, t
 import { CircleAlert, CornerDownLeft, X } from 'lucide-react';
 import { get } from '../../lib/api';
 import { useDebounced } from '../../lib/hooks';
-import { cn } from '../../lib/utils';
+import { cn, isImeKey } from '../../lib/utils';
 import { Avatar } from '../../components/ui/misc';
 import type { Address } from '../../lib/types';
 
@@ -71,6 +71,7 @@ export function RecipientInput({
   };
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeKey(e.nativeEvent)) return;
     if (open && suggestions.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault();
       setActive((a) => (a + (e.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length);

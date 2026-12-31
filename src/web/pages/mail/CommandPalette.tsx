@@ -28,7 +28,7 @@ import {
   Waypoints,
 } from 'lucide-react';
 import { useIsAdmin } from '../../lib/session';
-import { cn, storageGet } from '../../lib/utils';
+import { cn, isImeKey, storageGet } from '../../lib/utils';
 import { Kbd } from '../../components/ui/misc';
 import { useMailboxes } from './data';
 import { labelDot } from './labels';
@@ -140,6 +140,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
               setActive(0);
             }}
             onKeyDown={(e) => {
+              if (isImeKey(e.nativeEvent)) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setActive((a) => Math.min(a + 1, filtered.length - 1));

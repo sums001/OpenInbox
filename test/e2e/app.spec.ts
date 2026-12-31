@@ -144,6 +144,26 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
     await page.getByRole('button', { name: 'Discard draft' }).first().click();
   }
 
+  // Confirming an IME candidate must not run a search or commit a partial recipient.
+  await page.keyboard.press('Control+k');
+  const palette = page.getByPlaceholder('Type a command or search…');
+  await palette.fill('請求書');
+  await palette.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await expect(palette).toHaveValue('請求書');
+  await palette.press('Escape');
+  await expect(palette).toBeHidden();
+
+  await page.getByRole('button', { name: /Compose/ }).first().click();
+  const recipient = page.getByRole('textbox', { name: 'To', exact: true });
+  await recipient.fill('営業部');
+  await recipient.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await recipient.dispatchEvent('keydown', { key: 'Enter', keyCode: 229 });
+  await expect(recipient).toHaveValue('営業部');
+  await recipient.fill('営業部 <sales@example.com>');
+  await recipient.press('Enter');
+  await expect(page.getByRole('button', { name: 'Remove sales@example.com' })).toBeVisible();
+  await page.getByRole('button', { name: 'Discard draft' }).first().click();
+
   // 4. Receive mail, read it, reply.
   expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'admin@example.com', subject: 'Q4 planning agenda', body: 'Can we meet Thursday about the budget?', id: 'q4-1@acme.test' }), 'maya@acme.test', 'admin@example.com')).toBe(200);
   expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'bob@example.com', subject: 'For Bob only', body: 'Private note for Bob.', id: 'bob-1@acme.test' }), 'maya@acme.test', 'bob@example.com')).toBe(200);

@@ -2,6 +2,11 @@ export function cn(...parts: unknown[]): string {
   return parts.filter((p) => typeof p === 'string' && p).join(' ');
 }
 
+// Some browsers clear isComposing before the keydown that confirms an IME candidate.
+export function isImeKey(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function copyText(text: string): Promise<void> {
   return navigator.clipboard.writeText(text);
 }
