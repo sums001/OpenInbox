@@ -33,7 +33,7 @@ import { api, del, errorText, post, put } from '../../lib/api';
 import { bytes } from '../../lib/format';
 import { useSession } from '../../lib/session';
 import { cleanSignature } from '../../lib/sanitize';
-import { cn } from '../../lib/utils';
+import { cn, isImeKey } from '../../lib/utils';
 import type { Address, Mailbox } from '../../lib/types';
 import { Button, IconButton } from '../../components/ui/button';
 import { Input } from '../../components/ui/form';
@@ -521,6 +521,7 @@ export function Composer({
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
       onKeyDown={(e) => {
+        if (isImeKey(e.nativeEvent)) return;
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
           send();
@@ -545,7 +546,7 @@ export function Composer({
       >
         <div className="relative">
           <LinkIcon className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
-          <Input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://example.com" className="pl-8" onKeyDown={(e) => e.key === 'Enter' && applyLink()} />
+          <Input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://example.com" className="pl-8" onKeyDown={(e) => e.key === 'Enter' && !isImeKey(e.nativeEvent) && applyLink()} />
         </div>
       </Dialog>
       <PickTimeDialog
