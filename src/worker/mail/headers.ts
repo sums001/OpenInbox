@@ -151,6 +151,12 @@ export function decodeWords(input: string): string {
       prevWasWord = false;
       continue;
     }
+    // Decoding an ASCII reset (ESC ( B) immediately followed by another escape can insert U+FFFD.
+    const prev = pending?.bytes;
+    if (charset === 'iso-2022-jp' && bytes[0] === 0x1b &&
+        prev?.at(-3) === 0x1b && prev.at(-2) === 0x28 && prev.at(-1) === 0x42) {
+      flush();
+    }
     if (pending && onlySpace && pending.charset === charset) {
       for (const b of bytes) pending.bytes.push(b);
     } else {
