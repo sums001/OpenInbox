@@ -171,9 +171,10 @@ export async function cloudflareUsage(env: Env, settings: AppSettings, fresh = f
 
 export async function storageSummary(env: Env, settings: AppSettings) {
   const size = await databaseSize(env.DB);
+  // The counter, not COUNT(*): the overview page polls this, and D1 bills a row read per message counted.
   const counters = await first<{ messages: number | null; raw: number | null }>(
     env.DB,
-    "SELECT (SELECT COUNT(*) FROM messages) AS messages, (SELECT value FROM counters WHERE key = 'raw_d1_bytes') AS raw",
+    "SELECT (SELECT value FROM counters WHERE key = 'messages') AS messages, (SELECT value FROM counters WHERE key = 'raw_d1_bytes') AS raw",
   );
   const r2 = settings.storageMode === 'r2' ? !!(await r2Store(env, settings).catch(() => null)) : false;
   return {
