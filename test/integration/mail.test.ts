@@ -268,6 +268,8 @@ describe('sending', () => {
     const overview = await admin.get('/api/admin/overview');
     expect(overview.providers[0]).toMatchObject({ type: 'resend', usedToday: 1, dailyLimit: 100 });
     expect(overview.stats.today).toMatchObject({ received: 2, sent: 1 });
+    // The same counter as the stats: the page polls, so it must not count every row in messages.
+    expect(overview.storage.messages).toBe(overview.stats.messages);
 
     const contacts = await admin.get('/api/contacts?q=ann');
     expect(contacts[0].address).toBe('ann@sender.test');
