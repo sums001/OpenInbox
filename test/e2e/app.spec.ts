@@ -149,7 +149,13 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   expect(await deliver(mail({ from: 'Maya Chen <maya@acme.test>', to: 'bob@example.com', subject: 'For Bob only', body: 'Private note for Bob.', id: 'bob-1@acme.test' }), 'maya@acme.test', 'bob@example.com')).toBe(200);
   expect(await deliver(mail({ from: 'x@acme.test', to: 'nobody@example.com', subject: 'x', body: 'x', id: 'x@acme.test' }), 'x@acme.test', 'nobody@example.com')).toBe(400);
 
+  // A failed thread-list request is not an empty inbox. Retry must recover without reloading.
+  await page.route('**/api/threads?mailbox=all&view=inbox', (route) => route.fulfill({ status: 500, json: { error: { message: 'Unavailable' } } }));
   await page.goto('/mail/all/inbox');
+  await expect(page.getByText('Could not load mail')).toBeVisible();
+  await expect(page.getByText('Inbox zero')).toHaveCount(0);
+  await page.unroute('**/api/threads?mailbox=all&view=inbox');
+  await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(page.getByText('Q4 planning agenda')).toBeVisible();
   await expect(page.getByText('For Bob only')).toHaveCount(0);
   await page.getByText('Q4 planning agenda').click();
@@ -193,11 +199,19 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await expect(page.locator('li').filter({ hasText: 'Q4 planning agenda' })).toHaveCount(1);
   await expect(page.locator('li').filter({ hasText: 'Q4 planning agenda' }).getByText('3', { exact: true })).toBeVisible();
 
-  // 6. Search.
+  // 6. Search. A failed search must not be mistaken for no matches either.
+  await page.route('**/api/search?*', (route) => route.fulfill({ status: 500, json: { error: { message: 'Unavailable' } } }));
   await page.getByPlaceholder('Search mail').fill('booked');
   await page.getByPlaceholder('Search mail').press('Enter');
   await expect(page.getByText('Results for “booked”')).toBeVisible();
+  await expect(page.getByText('Could not load mail')).toBeVisible();
+  await expect(page.getByText('No results')).toHaveCount(0);
+  await page.unroute('**/api/search?*');
+  await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(page.locator('li').filter({ hasText: 'Q4 planning agenda' })).toHaveCount(1);
+  await page.getByPlaceholder('Search mail').fill('nonexistent-search-xyz');
+  await page.getByPlaceholder('Search mail').press('Enter');
+  await expect(page.getByText('No results')).toBeVisible();
   await page.goto('/mail/all/inbox');
 
   // 7. Keyboard and screen readers: real focus on named rows, reading starts at the subject,
