@@ -6,7 +6,7 @@ import { cn, storageGet, storageSet } from '../../lib/utils';
 import type { Mailbox, ThreadSummary } from '../../lib/types';
 import { Button, IconButton } from '../../components/ui/button';
 import { Tick } from '../../components/ui/form';
-import { Avatar, Badge, Kbd, Skeleton } from '../../components/ui/misc';
+import { Avatar, Badge, EmptyState, Kbd, Skeleton } from '../../components/ui/misc';
 import { ConfirmDialog, Menu, MenuItem, MenuLabel, MenuSeparator } from '../../components/ui/overlay';
 import { labelChip } from './labels';
 import { PickTimeDialog } from './PickTimeDialog';
@@ -396,6 +396,15 @@ export function ThreadList({
               Loading…
             </div>
           </div>
+        ) : q.isError && list.length === 0 ? (
+          <EmptyState
+            icon={<OctagonAlert />}
+            tone="danger"
+            title={<span role="alert">Could not load mail</span>}
+            action={<Button loading={q.isFetching} icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => q.refetch()}>Try again</Button>}
+          >
+            Mail could not be loaded. Try again to refresh this view.
+          </EmptyState>
         ) : list.length === 0 ? (
           view === 'search' ? (
             <div className="flex flex-col items-center px-9 pt-[72px] text-center">
